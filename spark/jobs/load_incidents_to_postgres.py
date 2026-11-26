@@ -140,6 +140,10 @@ def create_staging_table(cursor):
 
 def prepare_data(df: pd.DataFrame) -> pd.DataFrame:
 
+    if df.empty:
+        logger.warning("Input DataFrame is empty.")
+        return df
+
     if "city_id" not in df.columns:
         df["city_id"] = "HAN"
     if "city_name" not in df.columns:
@@ -179,6 +183,18 @@ def prepare_data(df: pd.DataFrame) -> pd.DataFrame:
         )
 
     df = df[required_columns].copy()
+
+    df["city_id"] = (
+        df["city_id"]
+        .astype("string")
+        .str.strip()
+    )
+
+    df["city_name"] = (
+        df["city_name"]
+        .astype("string")
+        .str.strip()
+    )
 
     # Normalize incident ID
     df["incident_id"] = (

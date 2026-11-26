@@ -34,21 +34,26 @@ models:
     description: "Bảng sự kiện từng sự cố giao thông toàn Hà Nội, TP.HCM và Đà Nẵng (accidents, traffic jams, road closures)"
     columns:
       - name: fact_id
+        description: "Khóa chính của bản ghi sự cố"
         tests:
           - unique
           - not_null
       - name: city_id
+        description: "Mã thành phố"
         tests:
           - not_null
           - accepted_values:
               values: ['HAN', 'SGN', 'DAD']
       - name: incident_id
+        description: "ID sự cố từ TomTom API"
         tests:
           - not_null
       - name: incident_type
+        description: "Mã loại sự cố"
         tests:
           - not_null
       - name: fetched_at_utc
+        description: "Thời điểm thu thập dữ liệu theo UTC"
         tests:
           - not_null
 
@@ -75,8 +80,11 @@ models:
           - not_null
 
   - name: agg_hourly_incident_summary
-    description: "Bảng tổng hợp số lượng và độ trễ sự cố giao thông theo từng giờ và ngày"
+    description: "Bảng tổng hợp số lượng và độ trễ sự cố giao thông theo từng giờ, ngày và thành phố"
     columns:
+      - name: city_id
+        tests:
+          - not_null
       - name: date_key
         tests:
           - not_null
@@ -84,6 +92,10 @@ models:
         tests:
           - not_null
       - name: incident_type
+        tests:
+          - not_null
+      - name: day_of_week
+        description: "Thứ trong tuần: 0 là Chủ nhật, 6 là Thứ bảy"
         tests:
           - not_null
 

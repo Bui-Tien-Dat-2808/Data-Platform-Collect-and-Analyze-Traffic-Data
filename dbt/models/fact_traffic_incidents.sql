@@ -26,13 +26,20 @@ WITH source_data AS (
         fetched_at_utc,
         fetched_at_vn,
         CAST(fetched_at_vn AS DATE) AS date_key,
-        EXTRACT(HOUR FROM fetched_at_vn) AS hour_key,
+        EXTRACT(HOUR FROM fetched_at_vn)::INT AS hour_key,
         dt
     FROM {{ source('silver_traffic', 'stg_traffic_incidents') }}
+    {% if is_incremental() %}
+    -- Lookback 1 ngày để bắt late data; merge theo fact_id vẫn idempotent
+    WHERE fetched_at_utc >= (
+        SELECT COALESCE(
+            MAX(fetched_at_utc),
+            TIMESTAMPTZ '1900-01-01 00:00:00+00'
+        ) - INTERVAL '1 day'
+        FROM {{ this }}
+    )
+    {% endif %}
 )
 
 SELECT *
 FROM source_data
-{% if is_incremental() %}
-    WHERE fetched_at_utc > (SELECT MAX(fetched_at_utc) FROM {{ this }})
-{% endif %}

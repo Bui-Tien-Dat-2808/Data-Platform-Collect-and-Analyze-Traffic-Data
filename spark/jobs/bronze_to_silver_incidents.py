@@ -1,6 +1,7 @@
 
 import os
 import json
+import math
 import logging
 import argparse
 
@@ -221,7 +222,12 @@ def to_numeric(value):
     if pd.isna(result):
         return None
 
-    return float(result)
+    result = float(result)
+
+    if not math.isfinite(result):
+        return None
+
+    return result
 
 
 def to_integer(value):
@@ -296,12 +302,21 @@ def process_incidents(data):
         metadata = payload.get("metadata") or {}
         incidents = payload.get("incidents") or []
 
+        if not isinstance(incidents, list):
+            raise ValueError("Trường incidents phải là danh sách.")
+
+        if not incidents:
+            logger.warning("Không có incident trong payload này.")
+            continue
+
         fetched_at = metadata.get("ingestion_timestamp_utc")
         if not fetched_at:
+            logger.warning("Thiếu ingestion_timestamp_utc.")
             continue
 
         fetched_at_utc = pd.to_datetime(fetched_at, utc=True, errors="coerce")
         if pd.isna(fetched_at_utc):
+            logger.warning("Thời gian thu thập không hợp lệ: %s", fetched_at)
             continue
 
         fetched_at_vn = fetched_at_utc.tz_convert(TIMEZONE_VN)
@@ -365,20 +380,28 @@ def process_incidents(data):
         return pd.DataFrame(columns=SILVER_COLUMNS)
 
     df = pd.DataFrame(all_records)
-    df = df.drop_duplicates(subset=["city_id", "incident_id", "fetched_at_utc"], keep="last")
 
-    numeric_columns = [
+    before_dedup = len(df)
+    df = df.drop_duplicates(subset=["city_id", "incident_id", "fetched_at_utc"], keep="last")
+    logger.info("Số bản ghi trùng đã loại bỏ: %s", before_dedup - len(df))
+
+    integer_columns = [
         "incident_type",
         "magnitude",
-        "delay_seconds",
+        "delay_seconds"
+    ]
+    for column in integer_columns:
+        df[column] = pd.to_numeric(df[column], errors="coerce").astype("Int64")
+
+    double_columns = [
         "delay_minutes",
         "length_m",
         "length_km",
         "longitude",
         "latitude"
     ]
-    for column in numeric_columns:
-        df[column] = pd.to_numeric(df[column], errors="coerce")
+    for column in double_columns:
+        df[column] = pd.to_numeric(df[column], errors="coerce").astype("float64")
 
     string_columns = [
         "city_id",
