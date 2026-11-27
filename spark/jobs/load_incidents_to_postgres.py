@@ -15,8 +15,11 @@ Features:
 """
 
 import os
+import argparse
 import logging
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -60,14 +63,26 @@ logger = logging.getLogger("LoadIncidentsToPostgres")
 # 3. READ SILVER PARQUET
 # --------------------------------------------------
 
-def read_silver_parquet(parquet_dir: Path) -> pd.DataFrame:
+def read_silver_parquet(parquet_dir: Path, lookback_days: int = 2, load_all: bool = False) -> pd.DataFrame:
 
-    logger.info(f"Reading Silver Parquet from: {parquet_dir}")
+    logger.info(f"Reading Silver Parquet from: {parquet_dir} (load_all={load_all}, lookback_days={lookback_days})")
 
-    parquet_files = sorted(parquet_dir.rglob("*.parquet"))
+    if load_all:
+        parquet_files = sorted(parquet_dir.rglob("*.parquet"))
+    else:
+        vn_today = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
+        target_dates = {
+            (vn_today - timedelta(days=offset)).strftime("%Y-%m-%d")
+            for offset in range(max(1, lookback_days))
+        }
+        parquet_files = []
+        for dt_str in sorted(target_dates):
+            part_dir = parquet_dir / f"dt={dt_str}"
+            if part_dir.exists():
+                parquet_files.extend(sorted(part_dir.glob("*.parquet")))
 
     if not parquet_files:
-        logger.warning("No Parquet files found.")
+        logger.warning("No Parquet files found for target partitions.")
         return pd.DataFrame()
 
     dataframes = []
@@ -123,8 +138,6 @@ def create_staging_table(cursor):
         ALTER TABLE {TABLE_NAME} ADD COLUMN IF NOT EXISTS city_name VARCHAR(100) DEFAULT 'Hà Nội';
         ALTER TABLE {TABLE_NAME} ADD COLUMN IF NOT EXISTS geometry_type VARCHAR(50);
         ALTER TABLE {TABLE_NAME} ADD COLUMN IF NOT EXISTS geometry_coordinates TEXT;
-        DROP INDEX IF EXISTS uq_traffic_incident_snapshot;
-        ALTER TABLE {TABLE_NAME} DROP CONSTRAINT IF EXISTS uq_traffic_incident_snapshot;
         CREATE UNIQUE INDEX IF NOT EXISTS uq_traffic_incident_snapshot 
         ON {TABLE_NAME} (city_id, incident_id, fetched_at_utc);
     """
@@ -403,7 +416,7 @@ def load_to_postgres(df: pd.DataFrame):
 # 8. MAIN PIPELINE
 # --------------------------------------------------
 
-def main():
+def main(lookback_days: int = 2, load_all: bool = False):
 
     logger.info(
         "Starting Silver Incident -> PostgreSQL pipeline."
@@ -415,8 +428,8 @@ def main():
             f"Silver directory not found: {SILVER_DIR}"
         )
 
-    # Step 1: Read Silver Parquet
-    df = read_silver_parquet(SILVER_DIR)
+    # Step 1: Read Silver Parquet (mặc định chỉ đọc partition gần nhất để tránh OOM khi chạy 24/7)
+    df = read_silver_parquet(SILVER_DIR, lookback_days=lookback_days, load_all=load_all)
 
     if df.empty:
 
@@ -446,4 +459,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Load Silver Incident Parquet to PostgreSQL")
+    parser.add_argument("--all", action="store_true", help="Load all historical Parquet partitions")
+    parser.add_argument("--lookback-days", type=int, default=2, help="Number of recent day partitions to load")
+    args = parser.parse_args()
+    main(lookback_days=args.lookback_days, load_all=args.all)

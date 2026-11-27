@@ -42,8 +42,9 @@ models:
         description: "Mã thành phố"
         tests:
           - not_null
-          - accepted_values:
-              values: ['HAN', 'SGN', 'DAD']
+          - relationships:
+              to: ref('dim_city')
+              field: city_id
       - name: incident_id
         description: "ID sự cố từ TomTom API"
         tests:

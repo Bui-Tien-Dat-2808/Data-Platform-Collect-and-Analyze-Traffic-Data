@@ -5,6 +5,7 @@ tags city metadata, normalizes geometry/delays, and saves to Bronze Lakehouse.
 """
 
 import os
+import sys
 import json
 import time
 import logging
@@ -20,6 +21,8 @@ from minio import Minio
 # 1. CONFIGURATION
 # ----------------------------------------------------
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 load_dotenv(PROJECT_ROOT / ".env")
 
 TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
@@ -48,20 +51,7 @@ FIELDS = (
     "}}}"
 )
 
-TYPE_MAP = {
-    1: "Accident",
-    2: "Fog",
-    3: "Dangerous Conditions",
-    4: "Rain",
-    5: "Ice",
-    6: "Traffic Jam",
-    7: "Lane Closed",
-    8: "Road Closed",
-    9: "Road Works",
-    10: "Wind",
-    11: "Flooding",
-    14: "Broken Down Vehicle"
-}
+from config.constants import INCIDENT_TYPE_MAP as TYPE_MAP
 
 # ----------------------------------------------------
 # 2. LOGGING
@@ -206,6 +196,10 @@ def upload_to_minio(file_path, city_id, batch_dt):
         logger.info(f"Uploaded to MinIO: s3://{MINIO_BUCKET_BRONZE}/{object_name}")
         return object_name
     except Exception as e:
+        strict_storage = os.getenv("STRICT_OBJECT_STORAGE", "false").lower() == "true"
+        if strict_storage:
+            logger.error(f"Could not upload to MinIO ({e}). Failing because STRICT_OBJECT_STORAGE=true.")
+            raise
         logger.warning(f"Could not upload to MinIO ({e}). Local copy is safely persisted.")
         return None
 

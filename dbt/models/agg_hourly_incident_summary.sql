@@ -33,7 +33,7 @@ SELECT
     city_name,
     date_key,
     hour_key,
-    EXTRACT(DOW FROM fetched_at_vn)::INT AS day_of_week,
+    EXTRACT(DOW FROM (fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh'))::INT AS day_of_week,
     incident_type,
     type_label,
     COUNT(DISTINCT incident_id) AS total_incidents,
@@ -47,6 +47,6 @@ GROUP BY
     city_name,
     date_key,
     hour_key,
-    EXTRACT(DOW FROM fetched_at_vn),
+    EXTRACT(DOW FROM (fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh')),
     incident_type,
     type_label

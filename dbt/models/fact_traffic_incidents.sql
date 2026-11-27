@@ -25,8 +25,8 @@ WITH source_data AS (
         geometry_coordinates,
         fetched_at_utc,
         fetched_at_vn,
-        CAST(fetched_at_vn AS DATE) AS date_key,
-        EXTRACT(HOUR FROM fetched_at_vn)::INT AS hour_key,
+        CAST(fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE) AS date_key,
+        EXTRACT(HOUR FROM (fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh'))::INT AS hour_key,
         dt
     FROM {{ source('silver_traffic', 'stg_traffic_incidents') }}
     {% if is_incremental() %}

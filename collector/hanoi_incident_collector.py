@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import time
 import logging
@@ -16,6 +17,8 @@ from minio import Minio
 # =====================================================
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 load_dotenv(PROJECT_ROOT / ".env")
 
@@ -51,20 +54,7 @@ FIELDS = (
     "}}}"
 )
 
-TYPE_MAP = {
-    1: "Accident",
-    2: "Fog",
-    3: "Dangerous Conditions",
-    4: "Rain",
-    5: "Ice",
-    6: "Traffic Jam",
-    7: "Lane Closed",
-    8: "Road Closed",
-    9: "Road Works",
-    10: "Wind",
-    11: "Flooding",
-    14: "Broken Down Vehicle"
-}
+from config.constants import INCIDENT_TYPE_MAP as TYPE_MAP
 
 
 # =====================================================

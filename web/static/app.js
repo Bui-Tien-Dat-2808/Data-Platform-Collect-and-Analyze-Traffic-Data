@@ -9,21 +9,51 @@ let chartInstance = null;
 let allIncidents = [];
 let listFeatures = [];
 let focusedId = null;
-const activeChips = { jam: true, closed: true, works: true };
+const activeChips = { jam: true, closed: true, works: true, accident: true };
 
-// City coordinate centers
-const CITIES = {
+// City coordinate centers (fallback; synchronized dynamically via /api/cities)
+let CITIES = {
   HAN: { name: 'Hà Nội', center: [21.0285, 105.8542], zoom: 12 },
   SGN: { name: 'TP. Hồ Chí Minh', center: [10.7769, 106.7009], zoom: 12 },
   DAD: { name: 'Đà Nẵng', center: [16.0544, 108.2022], zoom: 13 }
 };
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  await loadCitiesConfig();
   initMap();
   loadDashboardData(currentCity);
   setupEventListeners();
   startAutoRefreshTimer();
 });
+
+async function loadCitiesConfig() {
+  try {
+    const res = await fetch('/api/cities').then(r => r.json());
+    if (res.status === 'success' && Array.isArray(res.data) && res.data.length > 0) {
+      const nextCities = {};
+      const citySelect = document.getElementById('citySelect');
+      citySelect.innerHTML = '';
+      res.data.forEach(c => {
+        nextCities[c.city_id] = {
+          name: c.city_name,
+          center: [c.center_latitude, c.center_longitude],
+          zoom: c.default_zoom || 12
+        };
+        const opt = document.createElement('option');
+        opt.value = c.city_id;
+        opt.textContent = `${c.city_name} (${c.city_id})`;
+        citySelect.appendChild(opt);
+      });
+      CITIES = nextCities;
+      if (!CITIES[currentCity]) {
+        currentCity = res.data[0].city_id;
+      }
+      citySelect.value = currentCity;
+    }
+  } catch (e) {
+    console.warn('Không thể tải danh sách thành phố từ /api/cities, dùng cấu hình mặc định:', e);
+  }
+}
 
 function initMap() {
   const defaultCity = CITIES[currentCity];
@@ -69,11 +99,14 @@ function setupEventListeners() {
 
   document.getElementById('searchInput').addEventListener('input', renderIncidentList);
 
-  const chipBindings = { chipJam: 'jam', chipClosed: 'closed', chipWorks: 'works' };
+  const chipBindings = { chipJam: 'jam', chipClosed: 'closed', chipWorks: 'works', chipAccident: 'accident' };
   Object.entries(chipBindings).forEach(([id, key]) => {
-    document.getElementById(id).addEventListener('click', (e) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('click', (e) => {
       activeChips[key] = !activeChips[key];
       e.currentTarget.classList.toggle('opacity-40', !activeChips[key]);
+      applyFocus();
       renderIncidentList();
     });
   });
@@ -257,6 +290,7 @@ function renderIncidents(incidents) {
 function applyFocus() {
   markerLayer.clearLayers();
   listFeatures.forEach((f) => {
+    if (!chipAllows(f.item)) return;
     if (focusedId === null || f.item.incident_id === focusedId) {
       f.layers.forEach((layer) => markerLayer.addLayer(layer));
     }
@@ -266,6 +300,7 @@ function applyFocus() {
 
 function chipAllows(item) {
   const label = (item.type_label || '').toLowerCase();
+  if (label.includes('accident')) return activeChips.accident;
   if (label.includes('jam')) return activeChips.jam;
   if (label.includes('closed')) return activeChips.closed;
   if (label.includes('works')) return activeChips.works;
@@ -326,11 +361,30 @@ function renderIncidentList() {
   });
 }
 
+const CHART_COLOR_BY_LABEL = {
+  'Traffic Jam': '#EA2027',
+  'Road Closed': '#2D3436',
+  'Road Works': '#475569',
+  'Lane Closed': '#64748B',
+  'Accident': '#9B59B6',
+  'Broken Down Vehicle': '#F59E0B',
+  'Flooding': '#0EA5E9',
+  'Rain': '#3B82F6',
+  'Dangerous Conditions': '#F97316',
+  'Fog': '#94A3B8',
+  'Wind': '#06B6D4',
+  'Ice': '#38BDF8',
+  'Unknown': '#CBD5E1'
+};
+const FALLBACK_CHART_COLORS = ['#EA2027', '#F39C12', '#9B59B6', '#2D3436', '#00B894', '#3B82F6'];
+
 function updateChart(distribution) {
   const ctx = document.getElementById('incidentChart').getContext('2d');
   const labels = distribution.map(d => d.type_label);
   const data = distribution.map(d => d.incident_count);
-  const colors = ['#EA2027', '#FFC312', '#8B5CF6', '#30336B', '#10AC84', '#686DE0'];
+  const backgroundColors = labels.map((label, idx) =>
+    CHART_COLOR_BY_LABEL[label] || FALLBACK_CHART_COLORS[idx % FALLBACK_CHART_COLORS.length]
+  );
 
   if (chartInstance) {
     chartInstance.destroy();
@@ -342,7 +396,7 @@ function updateChart(distribution) {
       labels: labels,
       datasets: [{
         data: data,
-        backgroundColor: colors.slice(0, labels.length),
+        backgroundColor: backgroundColors,
         borderWidth: 2,
         borderColor: '#FFFFFF'
       }]
