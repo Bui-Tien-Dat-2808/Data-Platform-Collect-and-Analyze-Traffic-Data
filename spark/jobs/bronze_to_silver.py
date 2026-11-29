@@ -33,8 +33,8 @@ logger = logging.getLogger("BronzeToSilver")
 load_dotenv()
 
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://localhost:9000").replace("http://", "").replace("https://", "")
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
 MINIO_BUCKET_SILVER = os.getenv("MINIO_BUCKET_SILVER", "lakehouse-silver")
 
 def process_bronze_to_silver(input_json_path: str, output_parquet_dir: str = "data/silver_traffic_parquet"):
@@ -133,6 +133,9 @@ def process_bronze_to_silver(input_json_path: str, output_parquet_dir: str = "da
     upload_silver_to_minio(output_parquet_dir)
 
 def upload_silver_to_minio(parquet_dir: str):
+    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
+        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
+
     try:
         client = Minio(
             MINIO_ENDPOINT,
@@ -156,6 +159,8 @@ def upload_silver_to_minio(parquet_dir: str):
         logger.info(f"Uploaded {uploaded_count} Parquet files to MinIO: s3://{MINIO_BUCKET_SILVER}/traffic_flow/")
     except Exception as e:
         logger.error(f"Failed to upload Silver Parquet to MinIO: {e}")
+        if os.getenv("STRICT_OBJECT_STORAGE", "false").lower() == "true":
+            raise
 
 if __name__ == "__main__":
     bronze_path = sys.argv[1] if len(sys.argv) > 1 else "collector/sample_batch.json"

@@ -6,12 +6,10 @@ services:
     image: postgres:15-alpine
     container_name: traffic_postgres
     restart: always
-    env_file:
-      - ../.env
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-traffic_dw}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
       - "5433:5432"
     volumes:
@@ -25,11 +23,9 @@ services:
     container_name: traffic_minio
     user: "0:0"
     restart: always
-    env_file:
-      - ../.env
     environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?Set MINIO_ACCESS_KEY in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?Set MINIO_SECRET_KEY in .env}
     command: server /data --console-address ":9001"
     ports:
       - "9000:9000"
@@ -68,13 +64,22 @@ services:
   airflow-init:
     image: apache/airflow:2.8.1-python3.10
     container_name: traffic_airflow_init
-    env_file:
-      - ../.env
     environment:
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-traffic_dw}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-traffic_dw}
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
-    command: >
-      bash -c "airflow db migrate && airflow users create --username admin --firstname Admin --lastname User --role Admin --email admin@traffic.local --password ${AIRFLOW_ADMIN_PASSWORD:-admin} || true"
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+    command:
+      - bash
+      - -ec
+      - |
+        : "$${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}"
+        airflow db migrate
+        users="$$(airflow users list)"
+        if printf '%s\n' "$$users" | grep -qw admin; then
+          echo "Airflow admin user already exists."
+        else
+          airflow users create --username admin --firstname Admin --lastname User --role Admin --email admin@traffic.local --password "$$AIRFLOW_ADMIN_PASSWORD"
+        fi
     depends_on:
       - postgres
 
@@ -82,25 +87,14 @@ services:
     image: apache/airflow:2.8.1-python3.10
     container_name: traffic_airflow_webserver
     restart: always
-    env_file:
-      - ../.env
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-traffic_dw}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-traffic_dw}
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
-      AIRFLOW__WEBSERVER__SECRET_KEY: '${AIRFLOW_SECRET_KEY}'
-      AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY}'
+      AIRFLOW__WEBSERVER__SECRET_KEY: '${AIRFLOW_SECRET_KEY:?Set AIRFLOW_SECRET_KEY in .env}'
+      AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}'
       _PIP_ADDITIONAL_REQUIREMENTS: requests python-dotenv minio pandas pyarrow psycopg2-binary dbt-postgres
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      POSTGRES_DB: ${POSTGRES_DB:-traffic_dw}
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
-      TOMTOM_API_KEY: ${TOMTOM_API_KEY}
     ports:
       - "8080:8080"
     volumes:
@@ -120,25 +114,24 @@ services:
     image: apache/airflow:2.8.1-python3.10
     container_name: traffic_airflow_scheduler
     restart: always
-    env_file:
-      - ../.env
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-traffic_dw}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-traffic_dw}
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
-      AIRFLOW__WEBSERVER__SECRET_KEY: '${AIRFLOW_SECRET_KEY}'
-      AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY}'
+      AIRFLOW__WEBSERVER__SECRET_KEY: '${AIRFLOW_SECRET_KEY:?Set AIRFLOW_SECRET_KEY in .env}'
+      AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}'
       _PIP_ADDITIONAL_REQUIREMENTS: requests python-dotenv minio pandas pyarrow psycopg2-binary dbt-postgres
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-traffic_dw}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
-      TOMTOM_API_KEY: ${TOMTOM_API_KEY}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?Set MINIO_ACCESS_KEY in .env}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?Set MINIO_SECRET_KEY in .env}
+      TOMTOM_API_KEY: ${TOMTOM_API_KEY:?Set TOMTOM_API_KEY in .env}
+      STRICT_OBJECT_STORAGE: ${STRICT_OBJECT_STORAGE:-true}
     volumes:
       - ../airflow/dags:/opt/airflow/dags
       - ../airflow/logs:/opt/airflow/logs
@@ -161,14 +154,13 @@ services:
       dockerfile: web/Dockerfile
     container_name: traffic_web_app
     restart: always
-    env_file:
-      - ../.env
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-traffic_dw}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
     ports:
       - "8000:8000"
     volumes:

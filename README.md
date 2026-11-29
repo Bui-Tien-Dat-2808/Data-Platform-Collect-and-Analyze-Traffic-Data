@@ -163,50 +163,59 @@ POSTGRES_HOST=localhost
 POSTGRES_PORT=5433
 POSTGRES_DB=traffic_dw
 POSTGRES_USER=postgres
-POSTGRES_PASSWORD=your_secure_password_here
+# Use a strong URL-safe value; Compose embeds it in Airflow's SQLAlchemy URL.
+POSTGRES_PASSWORD=replace_with_strong_url_safe_postgres_password
 
 # MinIO Object Storage
 MINIO_ENDPOINT=http://localhost:9000
-MINIO_ACCESS_KEY=your_minio_access_key
-MINIO_SECRET_KEY=your_minio_secret_key
+MINIO_ACCESS_KEY=replace_with_unique_minio_username
+MINIO_SECRET_KEY=replace_with_strong_minio_password
 MINIO_BUCKET_BRONZE=lakehouse-bronze
 MINIO_BUCKET_SILVER=lakehouse-silver
+
+# Airflow (use unique generated values; never use defaults in deployment)
+AIRFLOW_ADMIN_PASSWORD=replace_with_strong_airflow_admin_password
+AIRFLOW_SECRET_KEY=replace_with_a_unique_secret_key
+AIRFLOW_FERNET_KEY=replace_with_a_valid_fernet_key
+STRICT_OBJECT_STORAGE=true
+
+# Optional comma-separated browser origins; empty keeps same-origin access only
+CORS_ALLOW_ORIGINS=
 ```
 
 ### 3. Launch Infrastructure & Orchestration Stack
 Start the containerized environment (PostgreSQL, MinIO, Kafka, Airflow Webserver, Airflow Scheduler):
 ```bash
-cd docker
-docker-compose up -d
+docker compose --env-file .env -f docker/docker-compose.yml up -d
 ```
 
 Verify service status:
 ```bash
-docker-compose ps
+docker compose --env-file .env -f docker/docker-compose.yml ps
 ```
 
 | Service | Access URL | Credentials |
 | :--- | :--- | :--- |
-| **Airflow Web UI** | `http://localhost:8080` | `admin` / `admin` |
+| **Airflow Web UI** | `http://localhost:8080` | `admin` / value of `AIRFLOW_ADMIN_PASSWORD` |
 | **MinIO Console** | `http://localhost:9001` | Defined in `.env` |
 | **PostgreSQL** | `localhost:5433` (DB: `traffic_dw`) | Defined in `.env` |
 | **Kafka Broker** | `localhost:9092` | — |
+
+For an existing Airflow metadata database, changing `AIRFLOW_ADMIN_PASSWORD` does not rotate the password of an already-created user. Rotate that password in Airflow before exposing the UI publicly.
 
 ---
 
 ## ⚡ Pipeline Execution & Monitoring
 
-The system is configured to execute completely hands-free via Apache Airflow.
+The system is configured to execute every 5 minutes via Apache Airflow.
 
 1. Open the **Airflow Web UI** at `http://localhost:8080`.
 2. Locate the DAG: `traffic_data_platform_pipeline`.
-3. Toggle the DAG **ON** to enable automated scheduled execution every 15 minutes, or trigger it on demand using the **Trigger DAG** (▶) button.
+3. Toggle the DAG **ON** to enable automated scheduled execution, or trigger it on demand using the **Trigger DAG** (▶) button.
 4. Track task lifecycle in the **Graph View**:
-   - `ingest_hanoi_incidents_to_bronze` &rarr; Polls API, pushes raw JSON to MinIO Bronze.
-   - `silver_clean_and_transform_incidents` &rarr; Cleans, enriches, and writes partitioned Parquet to MinIO Silver.
-   - `load_incidents_silver_to_postgres` &rarr; Idempotently stages curated data into PostgreSQL.
-   - `dbt_run_incident_gold_models` &rarr; Builds dimensional Gold Data Marts.
-   - `dbt_test_incident_quality` &rarr; Asserts schema validity and business logic integrity.
+   - Incident branch: `ingest_multi_city_incidents_to_bronze` &rarr; `silver_clean_and_transform_incidents` &rarr; `load_incidents_silver_to_postgres`.
+   - Flow branch: `ingest_traffic_flow_to_bronze` &rarr; `silver_clean_traffic_flow` &rarr; `load_flow_silver_to_postgres`.
+   - After both branches finish, `dbt_run_gold_models` builds incident and Flow models, then `dbt_test_gold_models` runs their data quality tests.
 
 ---
 
@@ -227,7 +236,7 @@ Connect Power BI Desktop directly to the PostgreSQL serving database:
 
 ## 🛡️ Security & Operational Best Practices
 
-- **Zero Hardcoded Secrets**: All tokens, keys, and connection strings are strictly injected at runtime via environment variables and Docker secrets.
+- **No Default Credentials**: Required credentials are supplied through the ignored `.env` file and are not committed. Docker secrets are not configured in this Compose setup.
 - **Idempotency by Design**: Upserts and deduplication are enforced at both Silver (`PyArrow` Parquet deduplication) and Staging (`ON CONFLICT DO NOTHING`) layers, preventing data inflation on pipeline reruns.
 - **Data Integrity Tests**: Integrated `dbt test` assertions execute within every Airflow cycle to fail-fast on anomalies or schema violations.
 

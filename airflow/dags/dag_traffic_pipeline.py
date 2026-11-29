@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.bash import BashOperator
-from airflow.operators.python import PythonOperator
 
 default_args = {
     'owner': 'data_platform_team',
@@ -16,9 +15,10 @@ default_args = {
 with DAG(
     'traffic_data_platform_pipeline',
     default_args=default_args,
-    description='Automated pipeline for Multi-City Traffic Incidents: Ingest -> Bronze -> Silver -> Gold',
+    description='Automated multi-city incidents and Hanoi traffic-flow pipelines',
     schedule_interval='*/5 * * * *',  # Every 5 minutes (Real-time Urban Traffic)
     catchup=False,
+    max_active_runs=1,
     tags=['traffic', 'multi-city', 'realtime', 'lakehouse', 'elt'],
 ) as dag:
 
@@ -40,24 +40,60 @@ with DAG(
         bash_command='python /opt/airflow/spark/jobs/load_incidents_to_postgres.py',
     )
 
-    # 4. Gold Transformation: dbt build Gold Data Marts (fact_traffic_incidents, agg_hourly_incident_summary)
+    # Traffic Flow: collect corridor samples, transform to Silver, and load this run's batch.
+    task_ingest_flow_bronze = BashOperator(
+        task_id='ingest_traffic_flow_to_bronze',
+        bash_command='cd /opt/airflow && python collector/tomtom_collector.py',
+    )
+
+    task_spark_silver_flow = BashOperator(
+        task_id='silver_clean_traffic_flow',
+        bash_command=(
+            'cd /opt/airflow && python spark/jobs/bronze_to_silver.py '
+            'collector/sample_batch.json /tmp/traffic_flow_silver/{{ ts_nodash }}'
+        ),
+    )
+
+    task_load_flow_postgres = BashOperator(
+        task_id='load_flow_silver_to_postgres',
+        bash_command=(
+            'cd /opt/airflow && python spark/jobs/load_to_postgres.py '
+            '/tmp/traffic_flow_silver/{{ ts_nodash }} --cleanup-after-load'
+        ),
+    )
+
+    # Build both marts after their staging loads complete, avoiding concurrent dbt runs.
     task_dbt_run = BashOperator(
-        task_id='dbt_run_incident_gold_models',
-        bash_command='cd /opt/airflow/dbt && dbt run --select tag:incidents fact_traffic_incidents dim_incident_type agg_hourly_incident_summary',
+        task_id='dbt_run_gold_models',
+        bash_command=(
+            'cd /opt/airflow/dbt && dbt run --select '
+            'dim_city dim_corridor dim_incident_type '
+            'fact_traffic_incidents agg_hourly_incident_summary '
+            'fact_traffic_flow_15min fact_hourly_traffic_summary'
+        ),
     )
 
-    # 5. Data Quality Assurance: dbt test tự động kiểm tra tính duy nhất, not null
     task_dbt_test = BashOperator(
-        task_id='dbt_test_incident_quality',
-        bash_command='cd /opt/airflow/dbt && dbt test --select fact_traffic_incidents dim_incident_type agg_hourly_incident_summary',
+        task_id='dbt_test_gold_models',
+        bash_command=(
+            'cd /opt/airflow/dbt && dbt test --select '
+            'dim_city dim_corridor dim_incident_type '
+            'fact_traffic_incidents agg_hourly_incident_summary '
+            'fact_traffic_flow_15min fact_hourly_traffic_summary'
+        ),
     )
 
-    # Pipeline tuần tự cho toàn bộ sự cố Hà Nội:
     (
         task_ingest_incidents_bronze
         >> task_spark_silver_incidents
         >> task_load_incidents_postgres
-        >> task_dbt_run
-        >> task_dbt_test
     )
+
+    (
+        task_ingest_flow_bronze
+        >> task_spark_silver_flow
+        >> task_load_flow_postgres
+    )
+
+    [task_load_incidents_postgres, task_load_flow_postgres] >> task_dbt_run >> task_dbt_test
 

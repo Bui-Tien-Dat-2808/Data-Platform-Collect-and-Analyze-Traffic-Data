@@ -40,13 +40,11 @@ else:
     MINIO_SECURE = False
 
 MINIO_ACCESS_KEY = os.getenv(
-    "MINIO_ACCESS_KEY",
-    "minioadmin"
+    "MINIO_ACCESS_KEY"
 )
 
 MINIO_SECRET_KEY = os.getenv(
-    "MINIO_SECRET_KEY",
-    "minioadmin"
+    "MINIO_SECRET_KEY"
 )
 
 MINIO_BUCKET_BRONZE = os.getenv(
@@ -123,6 +121,8 @@ logger = logging.getLogger(__name__)
 # =====================================================
 
 def get_minio_client():
+    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
+        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
 
     return Minio(
         MINIO_ENDPOINT,

@@ -28,8 +28,8 @@ MINIO_ENDPOINT = os.getenv(
     "MINIO_ENDPOINT", "http://localhost:9000"
 ).replace("http://", "").replace("https://", "")
 
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
 
 MINIO_BUCKET_BRONZE = os.getenv(
     "MINIO_BUCKET_BRONZE", "lakehouse-bronze"
@@ -272,6 +272,8 @@ def save_local_json(data, output_path=SAMPLE_OUTPUT_PATH):
 # =====================================================
 
 def upload_to_minio_bronze(file_path, batch_timestamp):
+    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
+        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
 
     client = Minio(
         MINIO_ENDPOINT,

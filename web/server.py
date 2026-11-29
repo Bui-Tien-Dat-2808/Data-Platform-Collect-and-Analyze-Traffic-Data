@@ -27,10 +27,17 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Enable CORS for frontend integration
+cors_allow_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ALLOW_ORIGINS", "").split(",")
+    if origin.strip()
+]
+if "*" in cors_allow_origins:
+    raise ValueError("CORS_ALLOW_ORIGINS must contain explicit origins, not '*'.")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=cors_allow_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

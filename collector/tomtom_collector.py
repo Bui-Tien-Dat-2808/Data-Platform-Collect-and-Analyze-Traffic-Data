@@ -19,14 +19,17 @@ load_dotenv()
 
 TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://localhost:9000").replace("http://", "").replace("https://", "")
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
 MINIO_BUCKET_BRONZE = os.getenv("MINIO_BUCKET_BRONZE", "lakehouse-bronze")
 
 FLOW_SEGMENT_URL = "https://api.tomtom.com/traffic/services/4/flowSegmentData/relative0/10/json"
 
 def upload_to_minio_bronze(file_path: str, batch_timestamp: datetime):
     """Uploads collected raw JSON batch to MinIO Bronze Lakehouse partition."""
+    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
+        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
+
     try:
         client = Minio(
             MINIO_ENDPOINT,
@@ -45,6 +48,8 @@ def upload_to_minio_bronze(file_path: str, batch_timestamp: datetime):
         logger.info(f"Successfully pushed raw data to MinIO: s3://{MINIO_BUCKET_BRONZE}/{s3_object_name}")
     except Exception as e:
         logger.error(f"Failed to upload to MinIO Bronze: {e}")
+        if os.getenv("STRICT_OBJECT_STORAGE", "false").lower() == "true":
+            raise
 
 def fetch_traffic_flow(lat: float, lon: float, api_key: str, max_retries: int = 3) -> dict:
     """

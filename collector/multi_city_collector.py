@@ -36,8 +36,8 @@ else:
     MINIO_ENDPOINT = MINIO_ENDPOINT_RAW
     MINIO_SECURE = False
 
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
 MINIO_BUCKET_BRONZE = os.getenv("MINIO_BUCKET_BRONZE", "lakehouse-bronze")
 
 API_URL = "https://api.tomtom.com/traffic/services/5/incidentDetails"
@@ -167,6 +167,9 @@ def save_json_atomic(path, payload, max_retries=3):
             time.sleep(1)
 
 def upload_to_minio(file_path, city_id, batch_dt):
+    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
+        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
+
     try:
         import urllib3
         http_client = urllib3.PoolManager(
