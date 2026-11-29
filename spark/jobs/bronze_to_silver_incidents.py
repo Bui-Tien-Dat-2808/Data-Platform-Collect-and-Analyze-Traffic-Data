@@ -5,9 +5,10 @@ import json
 import math
 import logging
 import argparse
+import re
 
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import pandas as pd
@@ -68,6 +69,8 @@ LOCAL_OUTPUT = (
     / "data"
     / "silver_incidents"
 )
+
+LOCAL_CITIES_CONFIG = PROJECT_ROOT / "config" / "cities_config.json"
 
 TIMEZONE_VN = "Asia/Ho_Chi_Minh"
 
@@ -193,6 +196,54 @@ def read_minio_json(object_name):
     )
 
     return data
+
+
+def read_latest_minio_batch():
+    client = get_minio_client()
+    utc_today = datetime.now(timezone.utc).date()
+    object_pattern = re.compile(r"incidents_([A-Z0-9]+)_(\d{8}_\d{6})\.json$")
+    available_objects = {}
+
+    with open(LOCAL_CITIES_CONFIG, "r", encoding="utf-8") as file:
+        expected_city_ids = [city["city_id"] for city in json.load(file)]
+
+    for city_id in expected_city_ids:
+        for day_offset in (1, 0):
+            batch_date = utc_today - timedelta(days=day_offset)
+            prefix = f"tomtom/incidents/city={city_id}/{batch_date:%Y/%m/%d}/"
+            for item in client.list_objects(
+                MINIO_BUCKET_BRONZE,
+                prefix=prefix,
+                recursive=True
+            ):
+                match = object_pattern.search(item.object_name)
+                if match and match.group(1) == city_id:
+                    available_objects.setdefault(match.group(2), {})[city_id] = item.object_name
+
+    if not available_objects:
+        raise FileNotFoundError(
+            f"No MinIO incident batches found for {utc_today} or the previous day "
+            f"in {MINIO_BUCKET_BRONZE}."
+        )
+
+    latest_batch = max(available_objects)
+    selected_objects = available_objects[latest_batch]
+    missing_cities = sorted(set(expected_city_ids) - set(selected_objects))
+    if missing_cities:
+        raise FileNotFoundError(
+            f"Latest MinIO incident batch {latest_batch} is missing cities: "
+            f"{', '.join(missing_cities)}"
+        )
+
+    logger.info(
+        "Reading latest MinIO incident batch %s for cities %s",
+        latest_batch,
+        ", ".join(expected_city_ids)
+    )
+    return {
+        city_id: read_minio_json(selected_objects[city_id])
+        for city_id in expected_city_ids
+    }
 
 
 # =====================================================
@@ -573,6 +624,7 @@ def upload_silver_to_minio(
 def run_silver_pipeline(
     input_path=LOCAL_INPUT,
     minio_object=None,
+    latest_minio_batch=False,
     output_dir=LOCAL_OUTPUT,
     upload=True
 ):
@@ -585,7 +637,13 @@ def run_silver_pipeline(
     # 1. Read Bronze
     # -------------------------------------------------
 
-    if minio_object:
+    if minio_object and latest_minio_batch:
+        raise ValueError("Use either minio_object or latest_minio_batch, not both.")
+
+    if latest_minio_batch:
+        bronze_data = read_latest_minio_batch()
+
+    elif minio_object:
 
         bronze_data = read_minio_json(
             minio_object
@@ -673,6 +731,12 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
+        "--latest-minio-batch",
+        action="store_true",
+        help="Đọc batch incidents mới nhất hôm nay hoặc ngày UTC trước đó từ MinIO cho mọi thành phố"
+    )
+
+    parser.add_argument(
         "--output",
         default=str(LOCAL_OUTPUT),
         help="Thư mục lưu Parquet Silver"
@@ -689,6 +753,7 @@ if __name__ == "__main__":
     run_silver_pipeline(
         input_path=args.input,
         minio_object=args.minio_object,
+        latest_minio_batch=args.latest_minio_batch,
         output_dir=args.output,
         upload=not args.no_upload
     )

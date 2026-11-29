@@ -22,16 +22,19 @@ with DAG(
     tags=['traffic', 'multi-city', 'realtime', 'lakehouse', 'elt'],
 ) as dag:
 
-    # 1. Ingestion: Thu thập toàn bộ sự cố/điểm tắc trên 3 đô thị (Hà Nội, TP.HCM, Đà Nẵng) -> MinIO Bronze
+    # Incident collectors publish to Kafka; the downstream consumer persists their batches to Bronze.
     task_ingest_incidents_bronze = BashOperator(
-        task_id='ingest_multi_city_incidents_to_bronze',
+        task_id='publish_multi_city_incidents_to_kafka',
         bash_command='python /opt/airflow/collector/multi_city_collector.py',
     )
 
     # 2. Silver Transformation: Chuẩn hóa, lọc lỗi, tính delay_minutes, length_km -> MinIO Silver Parquet
     task_spark_silver_incidents = BashOperator(
         task_id='silver_clean_and_transform_incidents',
-        bash_command='python /opt/airflow/spark/jobs/bronze_to_silver_incidents.py',
+        bash_command=(
+            'python /opt/airflow/spark/jobs/bronze_to_silver_incidents.py '
+            '--latest-minio-batch'
+        ),
     )
 
     # 3. Serving Staging: Nạp Parquet từ Silver vào PostgreSQL staging table
@@ -42,15 +45,20 @@ with DAG(
 
     # Traffic Flow: collect corridor samples, transform to Silver, and load this run's batch.
     task_ingest_flow_bronze = BashOperator(
-        task_id='ingest_traffic_flow_to_bronze',
+        task_id='publish_traffic_flow_to_kafka',
         bash_command='cd /opt/airflow && python collector/tomtom_collector.py',
+    )
+
+    task_drain_kafka_to_bronze = BashOperator(
+        task_id='drain_kafka_batches_to_bronze',
+        bash_command='cd /opt/airflow && python spark/jobs/kafka_to_bronze.py',
     )
 
     task_spark_silver_flow = BashOperator(
         task_id='silver_clean_traffic_flow',
         bash_command=(
             'cd /opt/airflow && python spark/jobs/bronze_to_silver.py '
-            'collector/sample_batch.json /tmp/traffic_flow_silver/{{ ts_nodash }}'
+            '--latest-minio-batch --output /tmp/traffic_flow_silver/{{ ts_nodash }}'
         ),
     )
 
@@ -83,17 +91,14 @@ with DAG(
         ),
     )
 
-    (
-        task_ingest_incidents_bronze
-        >> task_spark_silver_incidents
-        >> task_load_incidents_postgres
-    )
+    [task_ingest_incidents_bronze, task_ingest_flow_bronze] >> task_drain_kafka_to_bronze
 
     (
-        task_ingest_flow_bronze
-        >> task_spark_silver_flow
-        >> task_load_flow_postgres
+        task_drain_kafka_to_bronze
+        >> [task_spark_silver_incidents, task_spark_silver_flow]
     )
 
+    task_spark_silver_incidents >> task_load_incidents_postgres
+    task_spark_silver_flow >> task_load_flow_postgres
     [task_load_incidents_postgres, task_load_flow_postgres] >> task_dbt_run >> task_dbt_test
 

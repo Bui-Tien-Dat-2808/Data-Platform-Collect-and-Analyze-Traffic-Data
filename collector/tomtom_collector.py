@@ -1,11 +1,18 @@
 import os
+import sys
 import json
 import time
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 import requests
-from minio import Minio
 from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from collector.kafka_producer import publish_batch
 
 # Setup logging
 logging.basicConfig(
@@ -15,41 +22,12 @@ logging.basicConfig(
 logger = logging.getLogger("TomTomCollector")
 
 # Load environment variables
-load_dotenv()
+load_dotenv(PROJECT_ROOT / ".env")
 
 TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
-MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://localhost:9000").replace("http://", "").replace("https://", "")
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
-MINIO_BUCKET_BRONZE = os.getenv("MINIO_BUCKET_BRONZE", "lakehouse-bronze")
+KAFKA_TOPIC_TRAFFIC_RAW = os.getenv("KAFKA_TOPIC_TRAFFIC_RAW", "traffic.raw.tomtom")
 
 FLOW_SEGMENT_URL = "https://api.tomtom.com/traffic/services/4/flowSegmentData/relative0/10/json"
-
-def upload_to_minio_bronze(file_path: str, batch_timestamp: datetime):
-    """Uploads collected raw JSON batch to MinIO Bronze Lakehouse partition."""
-    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
-        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
-
-    try:
-        client = Minio(
-            MINIO_ENDPOINT,
-            access_key=MINIO_ACCESS_KEY,
-            secret_key=MINIO_SECRET_KEY,
-            secure=False
-        )
-        if not client.bucket_exists(MINIO_BUCKET_BRONZE):
-            client.make_bucket(MINIO_BUCKET_BRONZE)
-
-        ymd = batch_timestamp.strftime("%Y/%m/%d")
-        fname = batch_timestamp.strftime("%Y%m%d_%H%M%S")
-        s3_object_name = f"tomtom/flow/{ymd}/traffic_raw_{fname}.json"
-        
-        client.fput_object(MINIO_BUCKET_BRONZE, s3_object_name, file_path)
-        logger.info(f"Successfully pushed raw data to MinIO: s3://{MINIO_BUCKET_BRONZE}/{s3_object_name}")
-    except Exception as e:
-        logger.error(f"Failed to upload to MinIO Bronze: {e}")
-        if os.getenv("STRICT_OBJECT_STORAGE", "false").lower() == "true":
-            raise
 
 def fetch_traffic_flow(lat: float, lon: float, api_key: str, max_retries: int = 3) -> dict:
     """
@@ -111,7 +89,9 @@ def run_collector(config_path: str = "config/hanoi_corridors.json"):
 
     corridors = config.get("corridors", [])
     collected_records = []
-    batch_timestamp = datetime.now(timezone.utc).isoformat()
+    batch_datetime = datetime.now(timezone.utc)
+    batch_timestamp = batch_datetime.isoformat()
+    batch_id = batch_datetime.strftime("%Y%m%d_%H%M%S")
 
     logger.info(f"Starting ingestion cycle at {batch_timestamp} for {len(corridors)} corridors...")
 
@@ -158,8 +138,17 @@ def run_collector(config_path: str = "config/hanoi_corridors.json"):
         json.dump(collected_records, f, indent=2, ensure_ascii=False)
     logger.info(f"Sample data persisted to {sample_file}")
 
-    # Automatically push to MinIO Bronze Lakehouse
-    upload_to_minio_bronze(sample_file, datetime.now(timezone.utc))
+    publish_batch(
+        KAFKA_TOPIC_TRAFFIC_RAW,
+        f"flow:{batch_id}",
+        {
+            "schema_version": 1,
+            "data_type": "traffic_flow",
+            "batch_id": batch_id,
+            "payload": collected_records,
+        },
+    )
+    logger.info("Published Flow batch %s to Kafka topic %s", batch_id, KAFKA_TOPIC_TRAFFIC_RAW)
 
     return collected_records
 

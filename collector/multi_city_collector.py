@@ -1,7 +1,7 @@
 """
 Multi-City Incident Collector (Hanoi, HCMC, Da Nang).
 Polls TomTom Incident Details API for all configured cities,
-tags city metadata, normalizes geometry/delays, and saves to Bronze Lakehouse.
+tags city metadata, normalizes geometry/delays, and publishes batches to Kafka.
 """
 
 import os
@@ -11,11 +11,9 @@ import time
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
 
 import requests
 from dotenv import load_dotenv
-from minio import Minio
 
 # ----------------------------------------------------
 # 1. CONFIGURATION
@@ -25,20 +23,11 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 load_dotenv(PROJECT_ROOT / ".env")
 
+from collector.kafka_producer import publish_batch
+
 TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
 
-MINIO_ENDPOINT_RAW = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
-if "://" in MINIO_ENDPOINT_RAW:
-    parsed_endpoint = urlparse(MINIO_ENDPOINT_RAW)
-    MINIO_ENDPOINT = parsed_endpoint.netloc
-    MINIO_SECURE = parsed_endpoint.scheme == "https"
-else:
-    MINIO_ENDPOINT = MINIO_ENDPOINT_RAW
-    MINIO_SECURE = False
-
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
-MINIO_BUCKET_BRONZE = os.getenv("MINIO_BUCKET_BRONZE", "lakehouse-bronze")
+KAFKA_TOPIC_TRAFFIC_RAW = os.getenv("KAFKA_TOPIC_TRAFFIC_RAW", "traffic.raw.tomtom")
 
 API_URL = "https://api.tomtom.com/traffic/services/5/incidentDetails"
 CONFIG_PATH = PROJECT_ROOT / "config" / "cities_config.json"
@@ -166,46 +155,6 @@ def save_json_atomic(path, payload, max_retries=3):
             logger.warning(f"Saving {path.name} failed ({error}); retrying in 1s...")
             time.sleep(1)
 
-def upload_to_minio(file_path, city_id, batch_dt):
-    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
-        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
-
-    try:
-        import urllib3
-        http_client = urllib3.PoolManager(
-            timeout=urllib3.Timeout(connect=1.5, read=3.0),
-            retries=urllib3.Retry(total=1, backoff_factor=0.2)
-        )
-        client = Minio(
-            MINIO_ENDPOINT,
-            access_key=MINIO_ACCESS_KEY,
-            secret_key=MINIO_SECRET_KEY,
-            secure=MINIO_SECURE,
-            http_client=http_client
-        )
-        if not client.bucket_exists(MINIO_BUCKET_BRONZE):
-            client.make_bucket(MINIO_BUCKET_BRONZE)
-
-        ymd = batch_dt.strftime("%Y/%m/%d")
-        ts = batch_dt.strftime("%Y%m%d_%H%M%S")
-        object_name = f"tomtom/incidents/city={city_id}/{ymd}/incidents_{city_id}_{ts}.json"
-
-        client.fput_object(
-            MINIO_BUCKET_BRONZE,
-            object_name,
-            str(file_path),
-            content_type="application/json"
-        )
-        logger.info(f"Uploaded to MinIO: s3://{MINIO_BUCKET_BRONZE}/{object_name}")
-        return object_name
-    except Exception as e:
-        strict_storage = os.getenv("STRICT_OBJECT_STORAGE", "false").lower() == "true"
-        if strict_storage:
-            logger.error(f"Could not upload to MinIO ({e}). Failing because STRICT_OBJECT_STORAGE=true.")
-            raise
-        logger.warning(f"Could not upload to MinIO ({e}). Local copy is safely persisted.")
-        return None
-
 # ----------------------------------------------------
 # 4. MAIN COLLECTOR EXECUTION
 # ----------------------------------------------------
@@ -249,8 +198,18 @@ def run_multi_city_collector(config_path=CONFIG_PATH):
         city_file = SAMPLE_OUTPUT_DIR / f"sample_incidents_{c_id.lower()}.json"
         save_json_atomic(city_file, city_payload)
 
-        # Upload to MinIO Bronze
-        upload_to_minio(city_file, c_id, batch_timestamp)
+        publish_batch(
+            KAFKA_TOPIC_TRAFFIC_RAW,
+            f"incidents:{c_id}:{ts_str}",
+            {
+                "schema_version": 1,
+                "data_type": "traffic_incidents",
+                "batch_id": ts_str,
+                "city_id": c_id,
+                "payload": city_payload,
+            },
+        )
+        logger.info("Published %s incidents batch to Kafka topic %s", c_id, KAFKA_TOPIC_TRAFFIC_RAW)
         all_city_results[c_id] = city_payload
         time.sleep(0.5)
 

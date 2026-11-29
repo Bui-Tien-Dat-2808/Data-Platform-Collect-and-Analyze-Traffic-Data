@@ -17,7 +17,10 @@ import os
 import sys
 import json
 import logging
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlparse
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -30,17 +33,83 @@ logging.basicConfig(
 )
 logger = logging.getLogger("BronzeToSilver")
 
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+load_dotenv(PROJECT_ROOT / ".env")
 
-MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://localhost:9000").replace("http://", "").replace("https://", "")
+MINIO_ENDPOINT_RAW = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
+if "://" in MINIO_ENDPOINT_RAW:
+    MINIO_URL = urlparse(MINIO_ENDPOINT_RAW)
+    MINIO_ENDPOINT = MINIO_URL.netloc
+    MINIO_SECURE = MINIO_URL.scheme == "https"
+else:
+    MINIO_ENDPOINT = MINIO_ENDPOINT_RAW
+    MINIO_SECURE = False
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
 MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
+MINIO_BUCKET_BRONZE = os.getenv("MINIO_BUCKET_BRONZE", "lakehouse-bronze")
 MINIO_BUCKET_SILVER = os.getenv("MINIO_BUCKET_SILVER", "lakehouse-silver")
 
-def process_bronze_to_silver(input_json_path: str, output_parquet_dir: str = "data/silver_traffic_parquet"):
-    logger.info(f"Reading raw Bronze data from {input_json_path}...")
-    with open(input_json_path, "r", encoding="utf-8") as f:
-        raw_data = json.load(f)
+
+def get_minio_client():
+    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
+        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
+    return Minio(
+        MINIO_ENDPOINT,
+        access_key=MINIO_ACCESS_KEY,
+        secret_key=MINIO_SECRET_KEY,
+        secure=MINIO_SECURE,
+    )
+
+
+def read_latest_minio_flow_batch():
+    client = get_minio_client()
+    object_pattern = re.compile(r"traffic_raw_(\d{8}_\d{6})\.json$")
+    utc_today = datetime.now(timezone.utc).date()
+    matching_objects = []
+    for day_offset in (1, 0):
+        batch_date = utc_today - timedelta(days=day_offset)
+        prefix = f"tomtom/flow/{batch_date:%Y/%m/%d}/"
+        matching_objects.extend(
+            (match.group(1), item.object_name)
+            for item in client.list_objects(
+                MINIO_BUCKET_BRONZE,
+                prefix=prefix,
+                recursive=True,
+            )
+            if (match := object_pattern.search(item.object_name))
+        )
+    if not matching_objects:
+        raise FileNotFoundError(
+            f"No Flow Bronze batches found for {utc_today} or the previous day "
+            f"in {MINIO_BUCKET_BRONZE}."
+        )
+
+    batch_id, object_name = max(matching_objects)
+    response = client.get_object(MINIO_BUCKET_BRONZE, object_name)
+    try:
+        raw_data = json.loads(response.read().decode("utf-8"))
+    finally:
+        response.close()
+        response.release_conn()
+    logger.info("Reading latest Flow Bronze batch %s from %s", batch_id, object_name)
+    return raw_data
+
+
+def process_bronze_to_silver(
+    input_json_path: str | None = None,
+    output_parquet_dir: str = "data/silver_traffic_parquet",
+    input_data: list[dict] | None = None,
+) -> None:
+    if input_data is None:
+        if input_json_path is None:
+            raise ValueError("Provide either input_json_path or input_data.")
+        logger.info(f"Reading raw Bronze data from {input_json_path}...")
+        with open(input_json_path, "r", encoding="utf-8") as f:
+            raw_data = json.load(f)
+    else:
+        raw_data = input_data
 
     cleaned_rows = []
     for item in raw_data:
@@ -137,17 +206,12 @@ def upload_silver_to_minio(parquet_dir: str):
         raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
 
     try:
-        client = Minio(
-            MINIO_ENDPOINT,
-            access_key=MINIO_ACCESS_KEY,
-            secret_key=MINIO_SECRET_KEY,
-            secure=False
-        )
+        client = get_minio_client()
         if not client.bucket_exists(MINIO_BUCKET_SILVER):
             client.make_bucket(MINIO_BUCKET_SILVER)
 
         uploaded_count = 0
-        for root, dirs, files in os.walk(parquet_dir):
+        for root, _, files in os.walk(parquet_dir):
             for file in files:
                 if file.endswith(".parquet"):
                     local_path = os.path.join(root, file)
@@ -163,6 +227,41 @@ def upload_silver_to_minio(parquet_dir: str):
             raise
 
 if __name__ == "__main__":
-    bronze_path = sys.argv[1] if len(sys.argv) > 1 else "collector/sample_batch.json"
-    silver_path = sys.argv[2] if len(sys.argv) > 2 else "data/silver_traffic_parquet"
-    process_bronze_to_silver(bronze_path, silver_path)
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Transform TomTom Flow Bronze data to Silver")
+    parser.add_argument("input_json_path", nargs="?", help="Local Bronze JSON input path")
+    parser.add_argument(
+        "output_parquet_dir",
+        nargs="?",
+        help="Output directory for Silver Parquet",
+    )
+    parser.add_argument(
+        "--output",
+        dest="output_option",
+        default=None,
+        help="Output directory for Silver Parquet",
+    )
+    parser.add_argument(
+        "--latest-minio-batch",
+        action="store_true",
+        help="Read the latest Flow batch from today or the previous UTC day in MinIO Bronze",
+    )
+    args = parser.parse_args()
+    output_parquet_dir = (
+        args.output_option
+        or args.output_parquet_dir
+        or "data/silver_traffic_parquet"
+    )
+
+    if args.latest_minio_batch:
+        if args.input_json_path:
+            parser.error("input_json_path cannot be used with --latest-minio-batch")
+        bronze_data = read_latest_minio_flow_batch()
+        process_bronze_to_silver(
+            output_parquet_dir=output_parquet_dir,
+            input_data=bronze_data,
+        )
+    else:
+        input_path = args.input_json_path or "collector/sample_batch.json"
+        process_bronze_to_silver(input_path, output_parquet_dir)

@@ -18,16 +18,20 @@ The platform follows the **Medallion Architecture (Bronze &rarr; Silver &rarr; G
 ```mermaid
 flowchart LR
     subgraph INGESTION["1. Ingestion Layer"]
-        API["TomTom Traffic API<br/>(City-wide Bounding Box)"] -->|"Scheduled Polling<br/>(15-min interval)"| COL["Python Collector<br/>(Backoff Retry & Audit)"]
+        API["TomTom Traffic API<br/>(City-wide Bounding Box)"] -->|"Scheduled Polling<br/>(5-min interval)"| COL["Python Collectors<br/>(Backoff Retry & Audit)"]
     end
 
-    subgraph LAKEHOUSE["2. Lakehouse Storage (MinIO S3)"]
-        COL -->|"Raw Payload + Metadata"| BRONZE[("Bronze Bucket<br/>(Raw JSON Snapshots)")]
+    subgraph BUFFER["2. Durable Batch Buffer (Kafka)"]
+        COL -->|"Raw Payload + Metadata"| KAFKA[("Kafka Topic<br/>48-hour Retention")]
+        KAFKA -->|"Airflow batch consumer<br/>commit after Bronze upload"| BRONZE
+    end
+
+    subgraph LAKEHOUSE["3. Lakehouse Storage (MinIO S3)"]
         BRONZE -->|"Clean, Cast, Deduplicate<br/>Partition by dt"| SPARK["PySpark / PyArrow<br/>Batch Processor"]
         SPARK -->|"Snappy Parquet"| SILVER[("Silver Bucket<br/>(Curated Incident Parquet)")]
     end
 
-    subgraph WAREHOUSE["3. Data Warehouse & Marts (PostgreSQL)"]
+    subgraph WAREHOUSE["4. Data Warehouse & Marts (PostgreSQL)"]
         SILVER -->|"Idempotent Upsert<br/>ON CONFLICT DO NOTHING"| STG[("stg_traffic_incidents<br/>(Snapshot Stage)")]
         STG -->|"dbt build & test"| DBT{"dbt Transformations<br/>(Star Schema)"}
         DBT --> DIM["dim_incident_type<br/>(SCD / Reference)"]
@@ -35,7 +39,7 @@ flowchart LR
         DBT --> AGG["agg_hourly_incident_summary<br/>(Hourly Heatmap Rollup)"]
     end
 
-    subgraph SERVING["4. Serving & BI"]
+    subgraph SERVING["5. Serving & BI"]
         FACT & AGG & DIM --> PBI["Power BI Dashboard<br/>(DirectQuery Live Maps & Trends)"]
     end
 
@@ -54,11 +58,12 @@ flowchart LR
 
 - **City-wide Dynamic Spatial Ingestion**: Uses geospatial bounding boxes (`bbox`) to capture 100% of incidents across urban Hanoi rather than relying on sparse point sampling.
 - **Resilient Ingestion Pipeline**: Exponential backoff retry mechanism with graceful HTTP 429 quota handling and lineage audit tags (`ingestion_timestamp_utc`, `bbox_area`, `latency_ms`).
+- **Durable Batch Buffer**: Flow and incident collectors publish to Kafka; the Airflow consumer uploads to MinIO Bronze before committing offsets. Failed Bronze writes leave offsets uncommitted for replay; deterministic object names make replay idempotent.
 - **Medallion Lakehouse Processing**:
-  - **Bronze**: Full-fidelity raw JSON preservation with zero data loss.
+  - **Bronze**: Raw JSON batches persisted to MinIO after Kafka delivery; the 48-hour broker buffer supports replay while messages remain retained.
   - **Silver**: Cleansed, timezone-localized (`Asia/Ho_Chi_Minh`), flattened, and deduplicated Parquet partitions with automated compaction defense against small-file sprawl.
   - **Gold**: Kimball-modeled relational Data Marts with strict schema testing (`unique`, `not_null`, `accepted_values`).
-- **Fully Automated Orchestration**: Managed by **Apache Airflow 2.8** running containerized DAGs on a 15-minute recurring schedule.
+- **Fully Automated Orchestration**: Managed by **Apache Airflow 2.8** running containerized DAGs on a 5-minute recurring schedule.
 - **Enterprise BI Readiness**: Ready for DirectQuery connections with spatial coordinates (`latitude`, `longitude`), congestion queues (`length_km`), delay metrics (`delay_minutes`), and corridor spans (`road_from`, `road_to`).
 
 ---
@@ -213,9 +218,13 @@ The system is configured to execute every 5 minutes via Apache Airflow.
 2. Locate the DAG: `traffic_data_platform_pipeline`.
 3. Toggle the DAG **ON** to enable automated scheduled execution, or trigger it on demand using the **Trigger DAG** (▶) button.
 4. Track task lifecycle in the **Graph View**:
-   - Incident branch: `ingest_multi_city_incidents_to_bronze` &rarr; `silver_clean_and_transform_incidents` &rarr; `load_incidents_silver_to_postgres`.
-   - Flow branch: `ingest_traffic_flow_to_bronze` &rarr; `silver_clean_traffic_flow` &rarr; `load_flow_silver_to_postgres`.
+   - Collectors publish batches: `publish_multi_city_incidents_to_kafka` and `publish_traffic_flow_to_kafka`.
+   - `drain_kafka_batches_to_bronze` persists both payload types to MinIO and commits their Kafka offsets only after successful upload.
+   - Incident branch: `silver_clean_and_transform_incidents` reads the latest complete multi-city Bronze batch from MinIO, then `load_incidents_silver_to_postgres` loads staging.
+   - Flow branch: `silver_clean_traffic_flow` reads the latest Flow Bronze batch from MinIO, then `load_flow_silver_to_postgres` loads staging.
    - After both branches finish, `dbt_run_gold_models` builds incident and Flow models, then `dbt_test_gold_models` runs their data quality tests.
+
+Kafka data is kept in the named `kafka_data` volume with a 48-hour broker retention window. Its host port is bound to localhost; Compose services communicate over the internal `kafka:29092` listener. The single-broker configuration is intended for this project/demo deployment, not as a highly available Kafka cluster.
 
 ---
 
