@@ -2,263 +2,906 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Urban Traffic Intelligence — Giám sát Thời gian thực</title>
-
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            brand: '#2563EB',
-            severe: '#EA2027',
-            moderate: '#FFC312',
-            light: '#10AC84',
-            pagebg: '#F1F5F9',
-            panelbg: '#FFFFFF'
-          }
-        }
-      }
-    }
-  </script>
-
-  <!-- Leaflet CSS & JS -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-
-  <!-- Chart.js CDN -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>Urban Traffic Intelligence | Giám sát giao thông</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://api.map4d.vn">
   <style>
-    #map { height: calc(100vh - 210px); width: 100%; border-radius: 0.75rem; }
-    .leaflet-popup-content-wrapper { background: #FFFFFF; color: #1E293B; border-radius: 0.75rem; box-shadow: 0 10px 30px rgba(15, 23, 42, .18); }
-    .leaflet-popup-tip { background: #FFFFFF; }
-    .leaflet-popup-content { margin: 14px 16px; }
-    .traffic-gradient { background: linear-gradient(to right, #10AC84, #FFC312, #F97316, #880000); }
+    :root {
+      color-scheme: light;
+      --page: #f5f7fb;
+      --surface: #fff;
+      --surface-muted: #f8fafc;
+      --ink: #172033;
+      --muted: #596579;
+      --subtle: #596579;
+      --line: #e2e8f0;
+      --brand: #1e40af;
+      --brand-strong: #1d4ed8;
+      --brand-soft: #eff6ff;
+      --danger: #b42332;
+      --warning: #a64b08;
+      --success: #087443;
+      --radius: 16px;
+      --shadow: 0 8px 24px rgb(15 23 42 / 5%);
+      font-family: Inter, "Segoe UI", Arial, sans-serif;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      background: var(--page);
+      color: var(--ink);
+      font-size: 16px;
+      line-height: 1.5;
+    }
+
+    button, input, select { font: inherit; }
+    button, select { touch-action: manipulation; }
+
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 3px solid #2563eb;
+      outline-offset: 2px;
+    }
+
+    .skip-link {
+      position: fixed;
+      z-index: 3000;
+      top: 8px;
+      left: 8px;
+      padding: 10px 14px;
+      transform: translateY(-160%);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--brand);
+      box-shadow: var(--shadow);
+    }
+
+    .skip-link:focus { transform: translateY(0); }
+
+    .topbar {
+      display: flex;
+      min-height: 76px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding: 12px clamp(16px, 3vw, 40px);
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+    }
+
+    .brand {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-mark {
+      display: grid;
+      width: 44px;
+      height: 44px;
+      flex: 0 0 auto;
+      place-items: center;
+      border-radius: 13px;
+      background: var(--brand);
+      color: #fff;
+    }
+
+    .brand-copy { min-width: 0; }
+    .brand-copy h1 { margin: 0; font-size: 17px; line-height: 1.25; letter-spacing: .035em; }
+    .brand-copy p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+
+    .topbar-controls {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      clip-path: inset(50%);
+    }
+
+    .select-wrap { position: relative; }
+
+    .city-select {
+      min-height: 44px;
+      min-width: 190px;
+      padding: 0 36px 0 13px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      min-height: 40px;
+      align-items: center;
+      gap: 9px;
+      padding: 0 12px;
+      border: 1px solid #ccebd9;
+      border-radius: 999px;
+      background: #f0fdf4;
+      color: #12643d;
+      font-size: 12px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      flex: 0 0 auto;
+      border-radius: 50%;
+      background: #16a34a;
+    }
+
+    .status-pill[data-state="loading"] { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
+    .status-pill[data-state="loading"] .status-dot { background: #2563eb; }
+    .status-pill[data-state="error"] { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
+    .status-pill[data-state="error"] .status-dot { background: #dc2626; }
+    .refresh-countdown { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+    .button {
+      display: inline-flex;
+      min-height: 44px;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 14px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      background: var(--brand);
+      color: #fff;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 700;
+      transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+    }
+
+    .button:hover { background: var(--brand-strong); }
+    .button:active { background: #1e3a8a; }
+    .button:disabled { cursor: wait; opacity: .68; }
+    .button[hidden] { display: none !important; }
+
+    .button-secondary {
+      border-color: var(--line);
+      background: var(--surface);
+      color: #334155;
+    }
+
+    .button-secondary:hover { border-color: #93b4f5; background: var(--brand-soft); color: var(--brand); }
+    .button-secondary[aria-pressed="true"] { border-color: #93b4f5; background: #eff6ff; color: #1e40af; }
+
+    .dashboard {
+      width: min(1800px, 100%);
+      margin: 0 auto;
+      padding: 24px clamp(16px, 3vw, 40px) 36px;
+    }
+
+    .page-intro {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 18px;
+    }
+
+    .page-intro h2 { margin: 0; font-size: clamp(22px, 2.4vw, 30px); line-height: 1.2; letter-spacing: -.025em; }
+    .page-intro p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+    .map-heading-copy { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .map-heading-title { display: flex; min-width: 0; flex: 0 0 auto; align-items: baseline; gap: 7px; }
+    .map-city { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+    .map-hotspot { min-width: 0; flex: 1 1 240px; max-width: none; padding-left: 14px; border-left: 1px solid var(--line); color: var(--danger); text-align: left; }
+    .hotspot-label { display: block; color: var(--subtle); font-size: 11px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+    .hotspot-value { display: block; margin-top: 2px; font-size: 12px; font-weight: 700; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .kpi-card {
+      position: relative;
+      display: flex;
+      min-height: 104px;
+      overflow: hidden;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 18px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .kpi-card[data-loading="true"]::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, rgb(37 99 235 / 55%), transparent);
+      background-size: 200% 100%;
+      animation: shimmerSweep 1.2s ease-in-out infinite;
+      pointer-events: none;
+    }
+
+    .kpi-card > div { min-width: 0; }
+    .kpi-label { display: block; color: var(--muted); font-size: 12px; font-weight: 650; }
+    .kpi-value { display: inline-block; margin-top: 5px; font-size: clamp(22px, 2vw, 28px); font-weight: 750; line-height: 1.1; font-variant-numeric: tabular-nums; transition: opacity 180ms ease; }
+    .kpi-card[data-loading="true"] .kpi-value { opacity: 0.55; }
+    .kpi-unit { margin-left: 5px; color: var(--muted); font-size: 12px; }
+    .kpi-icon {
+      display: grid;
+      width: 42px;
+      height: 42px;
+      flex: 0 0 auto;
+      place-items: center;
+      border-radius: 12px;
+      background: var(--brand-soft);
+      color: var(--brand);
+    }
+
+    .kpi-card:nth-child(2) .kpi-icon { background: #fff7ed; color: #9a3412; }
+    .kpi-card:nth-child(3) .kpi-icon { background: #fff1f2; color: #9f1239; }
+    .kpi-card:nth-child(4) .kpi-icon { background: #ecfdf5; color: #166534; }
+    .kpi-time { max-width: 100%; overflow-wrap: anywhere; font-size: clamp(12px, 1.1vw, 16px); }
+
+    .content-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.9fr) minmax(330px, .85fr);
+      align-items: stretch;
+      gap: 16px;
+    }
+
+    .panel {
+      min-width: 0;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .map-panel { display: flex; min-height: 590px; flex-direction: column; }
+    .panel-heading {
+      display: flex;
+      min-height: 68px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .panel-heading h3 { margin: 0; font-size: 15px; line-height: 1.3; }
+    .panel-heading p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+    .map-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
+    .map-wrap { position: relative; min-height: 0; flex: 1; background: #eaf0f5; }
+    #map { width: 100%; height: 100%; min-height: 520px; }
+    .map-floating-action {
+      position: absolute;
+      z-index: 750;
+      top: 12px;
+      right: 12px;
+      min-height: 40px;
+      padding: 0 13px;
+      border-color: #93b4f5;
+      background: rgb(255 255 255 / 96%);
+      color: var(--brand);
+      box-shadow: 0 6px 20px rgb(15 23 42 / 18%);
+      backdrop-filter: blur(6px);
+    }
+    .map-floating-action:hover {
+      border-color: var(--brand);
+      background: #eff6ff;
+      color: var(--brand-strong);
+    }
+    .map-floating-action:not([hidden]) {
+      animation: floatBtnIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes floatBtnIn {
+      from { opacity: 0; transform: translateY(-6px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .map-load-error {
+      display: grid;
+      height: 100%;
+      min-height: 260px;
+      place-content: center;
+      gap: 8px;
+      padding: 24px;
+      color: #991b1b;
+      text-align: center;
+      background: #fff7f7;
+    }
+    .map-load-error strong { font-size: 15px; }
+    .map-load-error span { color: var(--muted); font-size: 12px; }
+    .map-legend {
+      position: absolute;
+      z-index: 700;
+      right: 14px;
+      bottom: 14px;
+      width: min(260px, calc(100% - 28px));
+      padding: 12px 14px;
+      border: 1px solid rgb(226 232 240 / 90%);
+      border-radius: 12px;
+      background: rgb(255 255 255 / 96%);
+      box-shadow: 0 6px 20px rgb(15 23 42 / 13%);
+      font-size: 11px;
+    }
+
+    .legend-title { margin: 0 0 8px; font-size: 11px; font-weight: 750; letter-spacing: .045em; }
+    .legend-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: #475569; }
+    .legend-line { width: 18px; height: 4px; flex: 0 0 auto; border-radius: 99px; }
+    .legend-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; }
+    .legend-gradient { height: 7px; flex: 1; border-radius: 99px; background: linear-gradient(90deg, #10ac84, #ffc312, #f97316, #880000); }
+
+    .sidebar { display: grid; min-height: 590px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, .95fr) minmax(0, 1.05fr); gap: 16px; }
+    .chart-stack { display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(190px, 1.2fr) minmax(130px, .8fr); gap: 12px; }
+    .chart-panel, .chart-insight, .incident-panel { display: flex; min-height: 0; flex-direction: column; }
+    .chart-body { display: flex; min-height: 0; flex: 1; align-items: center; justify-content: center; padding: 10px; }
+    .chart-canvas-wrap { position: relative; width: min(100%, 180px); min-width: 0; height: auto; min-height: 0; max-height: 180px; aspect-ratio: 1; }
+    #incidentChart { width: 100%; height: 100%; }
+    .chart-empty { display: grid; height: 100%; place-items: center; color: var(--muted); font-size: 13px; text-align: center; }
+    .chart-empty[hidden] { display: none; }
+    .chart-center { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); font-size: 11px; line-height: 1.3; pointer-events: none; }
+    .chart-center strong { color: var(--ink); font-size: 24px; font-variant-numeric: tabular-nums; }
+    .chart-center[hidden] { display: none; }
+    .chart-insight .panel-heading { min-height: 46px; }
+    .chart-insight .panel-heading h3 { font-size: 13px; }
+    .chart-insight-body { display: flex; min-height: 0; flex: 1; flex-direction: column; justify-content: center; gap: 9px; padding: 10px 14px; }
+    .chart-insight-type { overflow-wrap: anywhere; color: #1e293b; font-size: 14px; line-height: 1.3; }
+    .chart-insight-stats { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .chart-share-track { height: 7px; overflow: hidden; border-radius: 999px; background: #e2e8f0; }
+    .chart-share-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--brand); transition: width 320ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 220ms ease; }
+
+    .incident-tools { padding: 12px 16px 0; }
+    .search-label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; font-weight: 650; }
+    .search-input {
+      width: 100%;
+      min-height: 44px;
+      padding: 0 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      background: #fff;
+      color: var(--ink);
+      font-size: 14px;
+    }
+
+    .search-input::placeholder { color: #69758a; }
+    .filter-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+    .filter-chip {
+      display: inline-flex;
+      min-height: 44px;
+      align-items: center;
+      gap: 6px;
+      padding: 0 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 999px;
+      background: #fff;
+      color: #334155;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 650;
+      transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease;
+    }
+
+    .filter-chip:hover { border-color: #93b4f5; background: var(--brand-soft); }
+    .filter-chip[aria-pressed="false"] { background: #f1f5f9; color: #475569; }
+    .filter-chip[aria-pressed="false"] .legend-dot { opacity: .45; }
+    .incident-list-wrap { min-height: 0; max-height: 50vh; flex: 1; overflow-y: auto; padding: 8px 12px 12px; }
+    #incidentList { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+    .incident-row { min-width: 0; }
+    .incident-button {
+      display: flex;
+      width: 100%;
+      min-height: 64px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fff;
+      color: inherit;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+    }
+
+    .incident-button:hover { border-color: #93b4f5; background: #f8fbff; }
+    .incident-button[aria-pressed="true"] { border-color: #3b82f6; background: #eff6ff; box-shadow: 0 0 0 2px rgb(59 130 246 / 12%); }
+    .incident-main { display: flex; min-width: 0; align-items: flex-start; gap: 10px; }
+    .incident-rank { display: grid; width: 25px; height: 25px; flex: 0 0 auto; place-items: center; border-radius: 8px; background: #f1f5f9; color: #334155; font-size: 11px; font-weight: 750; }
+    .incident-copy { min-width: 0; }
+    .incident-road { display: block; overflow: hidden; color: #1e293b; font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .incident-meta { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+    .incident-delay { flex: 0 0 auto; padding: 4px 7px; border-radius: 8px; background: #fff1f2; color: #9f1239; font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; }
+    @keyframes shimmerSweep {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    .incident-skeleton {
+      display: flex;
+      min-height: 64px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fff;
+      pointer-events: none;
+    }
+    .skeleton-lines { flex: 1; min-width: 0; display: grid; gap: 7px; }
+    .skeleton-line {
+      height: 11px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+      background-size: 200% 100%;
+      animation: shimmerSweep 1.3s ease-in-out infinite;
+    }
+    .skeleton-title { width: 72%; height: 12px; }
+    .skeleton-meta { width: 48%; height: 10px; }
+    .skeleton-pill { width: 58px; height: 24px; flex: 0 0 auto; border-radius: 8px; }
+    .empty-state { padding: 28px 14px; color: var(--muted); font-size: 13px; text-align: center; }
+    .data-message { min-height: 22px; margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+    .data-message[data-state="error"] { color: #991b1b; }
+
+    .popup-card {
+      position: relative;
+      min-width: 240px;
+      max-width: 300px;
+      padding: 13px 15px;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      background: #ffffff;
+      color: #172033;
+      box-shadow: 0 12px 30px rgb(15 23 42 / 22%);
+      font-family: inherit;
+      line-height: 1.45;
+      animation: popupFadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes popupFadeIn {
+      from { opacity: 0; transform: translateY(6px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .popup-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    .popup-title { margin: 0; font-size: 14px; font-weight: 750; }
+    .popup-close {
+      display: grid;
+      width: 26px;
+      height: 26px;
+      flex: 0 0 auto;
+      place-items: center;
+      padding: 0;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      background: #f8fafc;
+      color: #475569;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .popup-close:hover { background: #e2e8f0; color: #0f172a; }
+    .popup-route { margin: 0 0 9px; color: #334155; font-size: 12px; }
+    .popup-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 9px; border-radius: 9px; background: #f1f5f9; }
+    .popup-metric-label { display: block; color: #596579; font-size: 11px; }
+    .popup-metric-value { display: block; margin-top: 2px; font-size: 13px; font-weight: 700; }
+    .popup-description { margin: 8px 0 0; color: #596579; font-size: 11px; overflow-wrap: anywhere; }
+    .map-symbol { position: relative; display: grid; width: 27px; height: 27px; place-items: center; border: 2px solid #fff; border-radius: 50%; background: #30336b; color: #fff; box-shadow: 0 2px 6px rgb(15 23 42 / 45%); cursor: pointer; transition: transform 150ms ease, box-shadow 150ms ease; }
+    .map-symbol svg { width: 15px; height: 15px; }
+    .map-symbol.accident { background: #7434a4; }
+    .map-symbol.accident::after {
+      content: "";
+      position: absolute;
+      inset: -4px;
+      border: 2px solid #7434a4;
+      border-radius: 50%;
+      pointer-events: none;
+      animation: incidentPulse 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+    }
+    .map-point-dot { width: 14px; height: 14px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 2px 6px rgb(15 23 42 / 40%); cursor: pointer; transition: transform 150ms ease, box-shadow 150ms ease; }
+    .map-symbol.is-hovered,
+    .map-point-dot.is-hovered {
+      transform: scale(1.35);
+      box-shadow: 0 0 0 4px rgb(37 99 235 / 32%), 0 4px 12px rgb(15 23 42 / 35%);
+    }
+    .map-focus-pulse {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      pointer-events: none;
+    }
+    .map-focus-pulse::before,
+    .map-focus-pulse::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border: 2.5px solid var(--pulse-color, #2563eb);
+      border-radius: 50%;
+      animation: incidentPulse 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+    }
+    .map-focus-pulse::after {
+      animation-delay: 0.9s;
+    }
+    @keyframes incidentPulse {
+      0% { transform: scale(0.95); opacity: 0.78; }
+      100% { transform: scale(2.25); opacity: 0; }
+    }
+
+    @media (max-width: 1100px) {
+      .content-grid { grid-template-columns: minmax(0, 1.45fr) minmax(310px, .9fr); }
+      .sidebar { grid-template-rows: minmax(340px, .95fr) minmax(320px, 1.05fr); }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 820px) {
+      .topbar { align-items: flex-start; flex-direction: column; gap: 12px; }
+      .topbar-controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+      .content-grid { grid-template-columns: minmax(0, 1fr); }
+      .map-panel { min-height: 540px; }
+      #map { min-height: 470px; }
+      .sidebar { min-height: 700px; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); grid-template-rows: minmax(400px, auto); }
+    }
+
+    @media (max-width: 560px) {
+      .topbar { padding: 12px 14px; }
+      .brand-copy h1 { font-size: 14px; }
+      .brand-copy p { max-width: 280px; font-size: 11px; }
+      .topbar-controls { display: grid; grid-template-columns: 1fr auto; }
+      .select-wrap, .city-select { width: 100%; min-width: 0; }
+      .status-pill { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+      .button-refresh { grid-column: 2; grid-row: 1; }
+      .dashboard { padding: 18px 12px 28px; }
+      .page-intro { align-items: flex-start; flex-direction: column; gap: 10px; }
+      .kpi-grid { gap: 8px; }
+      .kpi-card { min-height: 94px; padding: 12px; }
+      .kpi-label { font-size: 11px; }
+      .kpi-value { font-size: 22px; }
+      .kpi-icon { width: 34px; height: 34px; }
+      .kpi-icon svg { width: 17px; height: 17px; }
+      .map-panel { min-height: 500px; }
+      .panel-heading { align-items: flex-start; flex-direction: column; padding: 12px 14px; }
+      .map-heading-copy { width: 100%; align-items: flex-start; flex-direction: column; gap: 8px; }
+      .map-heading-title { flex-wrap: wrap; }
+      .map-hotspot { max-width: 100%; padding-left: 0; border-left: 0; }
+      .map-actions { width: 100%; justify-content: flex-end; }
+      .map-actions .button { min-height: 42px; }
+      #map { min-height: 410px; }
+      .map-floating-action { top: 8px; right: 8px; min-height: 38px; padding: 0 10px; font-size: 12px; }
+      .map-legend { right: 8px; bottom: 8px; width: 212px; padding: 9px 10px; }
+      .legend-row { margin-top: 4px; }
+      .sidebar { min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(340px, auto) minmax(390px, auto); gap: 12px; }
+      .chart-stack { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 8px; }
+      .incident-panel { min-height: 390px; }
+    }
+
+    @media (min-width: 1024px) and (min-height: 680px) {
+      body {
+        height: 100vh;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      .topbar {
+        height: 64px;
+        min-height: 64px;
+        gap: 12px;
+        padding: 8px 24px;
+      }
+
+      .brand-mark { width: 40px; height: 40px; }
+      .brand-copy h1 { font-size: 15px; }
+      .topbar-controls { gap: 8px; }
+      .city-select { min-width: 160px; min-height: 40px; }
+      .status-pill { min-height: 36px; padding: 0 10px; }
+      .button { min-height: 40px; padding: 0 12px; }
+
+      .dashboard {
+        display: flex;
+        height: calc(100vh - 64px);
+        flex-direction: column;
+        overflow: hidden;
+        padding: 12px 24px 14px;
+      }
+
+      .page-intro { min-height: 40px; gap: 12px; margin-bottom: 10px; }
+      .page-intro h2 { font-size: 23px; }
+      .page-intro p { margin-top: 3px; font-size: 12px; }
+
+      .kpi-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .kpi-card { min-height: 72px; padding: 10px 14px; border-radius: 12px; }
+      .kpi-value { margin-top: 3px; font-size: 24px; }
+      .kpi-icon { width: 36px; height: 36px; border-radius: 10px; }
+
+      .content-grid {
+        min-height: 0;
+        flex: 1;
+        grid-template-columns: minmax(0, 1.65fr) minmax(290px, .9fr);
+        gap: 12px;
+      }
+
+      .map-panel, .sidebar { min-height: 0; }
+      .sidebar { grid-template-rows: minmax(330px, .95fr) minmax(0, 1.05fr); gap: 12px; }
+      .panel-heading { min-height: 52px; gap: 8px; padding: 8px 12px; }
+      .panel-heading p { margin-top: 2px; font-size: 11px; }
+      .map-actions .button { min-height: 36px; padding: 0 10px; font-size: 12px; }
+      .map-heading-copy { gap: 8px; }
+      .map-hotspot { max-width: none; padding-left: 12px; }
+      .hotspot-label { font-size: 9px; }
+      .hotspot-value { max-width: none; font-size: 11.5px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+      #map { min-height: 0; }
+
+      .map-legend { right: 10px; bottom: 10px; width: 230px; padding: 8px 10px; font-size: 10px; }
+      .legend-title { margin-bottom: 5px; font-size: 10px; }
+      .legend-row { gap: 6px; margin-top: 4px; }
+
+      .chart-body { padding: 6px 10px; }
+      .chart-canvas-wrap { width: min(100%, 170px); min-height: 0; max-height: 170px; }
+      .chart-center strong { font-size: 21px; }
+
+      .incident-tools { padding: 8px 10px 0; }
+      .search-label { margin-bottom: 3px; font-size: 11px; }
+      .search-input { min-height: 36px; padding: 0 10px; font-size: 13px; }
+      .filter-chips { gap: 5px; margin-top: 6px; }
+      .filter-chip { min-height: 32px; padding: 0 8px; font-size: 11px; }
+      .incident-list-wrap { max-height: none; padding: 6px 8px 8px; }
+      #incidentList { gap: 5px; }
+      .incident-button { min-height: 48px; gap: 8px; padding: 6px 9px; }
+      .incident-skeleton { min-height: 48px; padding: 6px 9px; }
+      .incident-rank { width: 22px; height: 22px; }
+      .incident-road { font-size: 12px; }
+      .incident-meta { font-size: 10px; }
+      .data-message { min-height: 0; margin-top: 6px; font-size: 11px; }
+    }
+
+    @media (min-width: 1280px) and (min-height: 680px) {
+      .sidebar {
+        grid-template-columns: minmax(150px, .72fr) minmax(0, 1.28fr);
+        grid-template-rows: minmax(0, 1fr);
+      }
+
+      .chart-stack { grid-template-rows: minmax(0, 1.2fr) minmax(120px, .8fr); }
+      .chart-panel .panel-heading { min-height: 56px; padding: 8px 10px; }
+      .chart-panel .panel-heading p { font-size: 10px; }
+      .chart-canvas-wrap { width: min(100%, 160px); max-height: 160px; }
+      .chart-insight .panel-heading { min-height: 42px; padding: 7px 10px; }
+      .chart-insight .panel-heading h3 { font-size: 12px; }
+      .chart-insight-body { gap: 7px; padding: 9px 10px; }
+    }
+
+    @media (min-width: 1024px) and (min-height: 680px) and (pointer: coarse) {
+      .filter-chip { min-height: 44px; }
+      .incident-button { min-height: 52px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+      .map-symbol.accident::after, .map-focus-pulse::after { display: none; }
+      .map-focus-pulse::before { opacity: 0.75; transform: scale(1.25); }
+    }
   </style>
 </head>
-<body class="bg-pagebg text-slate-800 font-sans antialiased overflow-hidden">
-
-  <!-- Header -->
-  <header class="h-16 bg-panelbg border-b border-slate-200 px-6 flex items-center justify-between">
-    <div class="flex items-center space-x-3">
-      <span class="w-10 h-10 rounded-xl bg-brand flex items-center justify-center text-white">
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+<body>
+  <a class="skip-link" href="#main">Bỏ qua điều hướng, đến nội dung chính</a>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 19.5 8.5 17l7 3 5.5-2.5V4.5L15.5 7l-7-3L3 6.5z"></path>
+          <path d="M8.5 4v13M15.5 7v13"></path>
+          <path d="m11 10 1.5-2L14 10l-1.5 2z"></path>
         </svg>
       </span>
-      <div>
-        <div class="flex items-center space-x-2">
-          <h1 class="text-lg font-extrabold text-slate-900 tracking-wide">URBAN TRAFFIC INTELLIGENCE</h1>
-          <span class="text-[10px] font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full tracking-wider">LIVE PLATFORM</span>
-        </div>
-        <p class="text-xs text-slate-500">Hệ thống Giám sát &amp; Phân tích Giao thông Đô thị Đa Thành phố Thời gian thực</p>
+      <div class="brand-copy">
+        <h1>URBAN TRAFFIC INTELLIGENCE</h1>
+        <p>Giám sát và phân tích giao thông đô thị</p>
       </div>
     </div>
-
-    <!-- City Selector & Controls -->
-    <div class="flex items-center space-x-3">
-      <div class="flex items-center space-x-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5">
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0z" />
-          <path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-        </svg>
-        <label for="citySelect" class="text-xs font-semibold text-slate-500">ĐÔ THỊ:</label>
-        <select id="citySelect" class="bg-transparent text-sm font-semibold text-slate-800 outline-none cursor-pointer">
+    <div class="topbar-controls">
+      <div class="select-wrap">
+        <label class="sr-only" for="citySelect">Chọn thành phố</label>
+        <select id="citySelect" class="city-select" name="city" autocomplete="off">
           <option value="HAN">Hà Nội (HAN)</option>
           <option value="SGN">TP. Hồ Chí Minh (SGN)</option>
           <option value="DAD">Đà Nẵng (DAD)</option>
         </select>
       </div>
-
-      <!-- Auto Refresh Indicator -->
-      <div class="flex items-center space-x-2 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg text-xs">
-        <span class="relative flex h-2.5 w-2.5">
-          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-          <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-        </span>
-        <span id="refreshTimer" class="text-emerald-700 font-medium">Tự làm mới: 60s</span>
+      <div id="dataStatus" class="status-pill" data-state="loading" role="status" aria-live="polite" aria-atomic="true">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="statusLabel">Đang tải dữ liệu…</span>
       </div>
-
-      <!-- Refresh Now Button -->
-      <button id="btnRefresh" class="bg-brand hover:bg-blue-500 text-white text-xs px-4 py-2 rounded-lg font-semibold transition flex items-center space-x-1.5 shadow-sm">
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+      <span id="refreshTimer" class="refresh-countdown" aria-hidden="true">Tự làm mới sau 60s</span>
+      <button id="btnRefresh" class="button button-refresh" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 7v5h-5M4 17v-5h5"></path>
+          <path d="M5.6 9A7 7 0 0 1 17.5 6L20 12M4 12l2.5 6A7 7 0 0 0 18.4 15"></path>
         </svg>
         <span>Làm mới</span>
       </button>
     </div>
   </header>
 
-  <!-- Main Content Layout -->
-  <main class="p-4 grid grid-cols-12 grid-rows-[minmax(0,1fr)] gap-4 h-[calc(100vh_-_64px)]">
-
-    <!-- Left Map View (9 Cols) -->
-    <section class="col-span-12 lg:col-span-9 flex flex-col space-y-3 min-h-0">
-
-      <!-- KPI Bar (5 cards) -->
-      <div class="grid grid-cols-5 gap-3">
-        <div class="bg-panelbg border border-slate-200 p-3 rounded-xl flex items-center justify-between shadow-sm">
-          <div>
-            <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Tổng điểm ùn tắc</div>
-            <div class="flex items-baseline space-x-1">
-              <span id="kpiIncidents" class="text-2xl font-bold text-slate-900">--</span>
-              <span class="text-xs text-slate-500">điểm</span>
-            </div>
-          </div>
-          <span class="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
-            <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-            </svg>
-          </span>
-        </div>
-
-        <div class="bg-panelbg border border-slate-200 p-3 rounded-xl flex items-center justify-between shadow-sm">
-          <div>
-            <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Chiều dài kẹt xe</div>
-            <div class="flex items-baseline space-x-1">
-              <span id="kpiLength" class="text-2xl font-bold text-amber-500">--</span>
-              <span class="text-xs text-slate-500">km</span>
-            </div>
-          </div>
-          <span class="w-9 h-9 rounded-lg bg-amber-50 text-amber-500 flex items-center justify-center">
-            <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-            </svg>
-          </span>
-        </div>
-
-        <div class="bg-panelbg border border-slate-200 p-3 rounded-xl flex items-center justify-between shadow-sm">
-          <div>
-            <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Độ trễ trung bình</div>
-            <div class="flex items-baseline space-x-1">
-              <span id="kpiDelay" class="text-2xl font-bold text-rose-600">--</span>
-              <span class="text-xs text-slate-500">phút</span>
-            </div>
-          </div>
-          <span class="w-9 h-9 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
-            <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-          </span>
-        </div>
-
-        <div class="bg-panelbg border border-slate-200 p-3 rounded-xl flex items-center justify-between shadow-sm">
-          <div>
-            <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Thời gian đồng bộ</div>
-            <div id="kpiTime" class="text-sm font-bold text-slate-800 font-mono mt-1">--</div>
-          </div>
-          <span class="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
-            <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0" />
-            </svg>
-          </span>
-        </div>
-
-        <div class="bg-rose-50 border border-rose-200 p-3 rounded-xl shadow-sm">
-          <div class="flex items-center space-x-1 text-[11px] font-semibold text-rose-600 uppercase tracking-wider">
-            <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <span>Điểm nghẽn nóng nhất</span>
-          </div>
-          <div id="kpiHotspot" class="text-sm font-bold text-rose-600 leading-snug mt-1">Đang tải...</div>
-        </div>
-      </div>
-
-      <!-- Map Container with Toggle Controls -->
-      <div class="relative flex-1 bg-panelbg border border-slate-200 rounded-xl overflow-hidden p-1 shadow-sm">
-        <div id="map"></div>
-
-        <!-- Exit focused-segment view -->
-        <div class="absolute top-4 right-4 z-[1000]">
-          <button id="btnShowAll" class="hidden bg-white/95 border border-slate-200 hover:border-blue-400 text-xs font-semibold text-slate-700 px-3 py-1.5 rounded-lg shadow-md transition">
-            &larr; Hiện tất cả điểm tắc
-          </button>
-        </div>
-
-        <!-- Legend (Google Maps Style) -->
-        <div class="absolute bottom-6 right-6 z-[1000] bg-white/95 backdrop-blur-sm border border-slate-200 p-3 rounded-xl text-xs space-y-1.5 shadow-xl w-64">
-          <div class="flex items-center space-x-2 font-bold text-slate-800 border-b border-slate-200 pb-1.5">
-            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-            <span>GIAO THÔNG GOOGLE MAPS</span>
-          </div>
-          <div class="flex items-center space-x-2 pt-0.5">
-            <span class="text-[10px] font-semibold text-slate-500">NHANH</span>
-            <span class="traffic-gradient flex-1 h-1.5 rounded-full"></span>
-            <span class="text-[10px] font-semibold text-slate-500">CHẬM / TẮC</span>
-          </div>
-          <div class="flex items-center space-x-2">
-            <span class="w-4 h-1 rounded-full bg-[#880000]"></span>
-            <span class="text-slate-600">Tắc đứng yên (&ge; 15p trễ)</span>
-          </div>
-          <div class="flex items-center space-x-2">
-            <span class="w-4 h-1 rounded-full bg-severe"></span>
-            <span class="text-slate-600">Tắc đường (&ge; 5 - 15p trễ)</span>
-          </div>
-          <div class="flex items-center space-x-2">
-            <span class="w-4 h-1 rounded-full bg-[#F97316]"></span>
-            <span class="text-slate-600">Ùn ứ chậm (2 – 5p trễ)</span>
-          </div>
-          <div class="flex items-center space-x-2">
-            <span class="w-4 h-1 rounded-full bg-light"></span>
-            <span class="text-slate-600">Thông thoáng (&lt; 2p trễ)</span>
-          </div>
-          <div class="flex items-center space-x-2">
-            <span class="w-3 h-3 rounded-full bg-[#2D3436] flex items-center justify-center text-white text-[8px] font-bold">&minus;</span>
-            <span class="text-slate-600">Đóng đường / Thi công</span>
-          </div>
-          <div class="flex items-center space-x-2">
-            <span class="w-3 h-3 rounded-full bg-[#9B59B6] flex items-center justify-center text-white text-[8px] font-bold">!</span>
-            <span class="text-slate-600">Tai nạn giao thông</span>
-          </div>
-        </div>
-
+  <main id="main" class="dashboard">
+    <section class="page-intro" aria-labelledby="pageTitle">
+      <div>
+        <h2 id="pageTitle">Tình hình giao thông</h2>
+        <p>Theo dõi sự cố mới nhất, mức độ ùn tắc và các tuyến đường cần chú ý.</p>
       </div>
     </section>
 
-    <!-- Right Sidebar Panel (3 Cols) -->
-    <aside class="col-span-12 lg:col-span-3 flex flex-col space-y-3 min-h-0">
+    <section class="kpi-grid" aria-label="Chỉ số giao thông hiện tại">
+      <article class="kpi-card">
+        <div>
+          <span class="kpi-label">Điểm ùn tắc</span>
+          <span id="kpiIncidents" class="kpi-value">--</span><span class="kpi-unit">điểm</span>
+        </div>
+        <span class="kpi-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2L12 3z"></path><path d="M12 9v4m0 3h.01"></path></svg>
+        </span>
+      </article>
+      <article class="kpi-card">
+        <div>
+          <span class="kpi-label">Chiều dài ùn tắc</span>
+          <span id="kpiLength" class="kpi-value">--</span><span class="kpi-unit">km</span>
+        </div>
+        <span class="kpi-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18 10 12l4 4 6-8"></path><path d="M15 8h5v5"></path></svg>
+        </span>
+      </article>
+      <article class="kpi-card">
+        <div>
+          <span class="kpi-label">Độ trễ trung bình</span>
+          <span id="kpiDelay" class="kpi-value">--</span><span class="kpi-unit">phút</span>
+        </div>
+        <span class="kpi-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+        </span>
+      </article>
+      <article class="kpi-card">
+        <div>
+          <span class="kpi-label">Cập nhật gần nhất</span>
+          <span id="kpiTime" class="kpi-value kpi-time">--</span>
+          <span id="kpiDate" class="kpi-unit"></span>
+        </div>
+        <span class="kpi-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"></path><path d="M3 3v5h5m4-1v5l3 2"></path></svg>
+        </span>
+      </article>
+    </section>
 
-      <!-- Incident Breakdown Chart -->
-      <div class="bg-panelbg border border-slate-200 p-4 rounded-xl shadow-sm flex-1 flex flex-col min-h-0">
-        <div class="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Phân loại sự cố giao thông</div>
-        <div class="relative flex-1 flex items-center justify-center min-h-0">
-          <canvas id="incidentChart"></canvas>
+    <div class="content-grid">
+      <section class="panel map-panel" aria-labelledby="mapHeading">
+        <div class="panel-heading">
+          <div class="map-heading-copy">
+            <div class="map-heading-title">
+              <h3 id="mapHeading">Bản đồ giao thông</h3>
+              <span id="mapCityName" class="map-city"></span>
+            </div>
+            <div class="map-hotspot">
+              <span class="hotspot-label">Điểm nghẽn đáng chú ý</span>
+              <span id="kpiHotspot" class="hotspot-value">Đang tải dữ liệu…</span>
+            </div>
+          </div>
         </div>
-      </div>
+        <div class="map-wrap">
+          <div id="map" role="region" aria-label="Bản đồ sự cố giao thông. Có thể dùng bàn phím để chọn các điểm trên bản đồ."></div>
+          <button id="btnShowAll" class="button button-secondary map-floating-action" type="button" hidden>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"></path><path d="M20 12H9"></path><path d="M5 5v14"></path></svg>
+            <span>Hiện tất cả điểm tắc</span>
+          </button>
+          <div class="map-legend" aria-label="Chú giải bản đồ">
+            <p class="legend-title">Mức độ ùn tắc</p>
+            <div class="legend-row"><span class="legend-gradient" aria-hidden="true"></span><span>Thông thoáng → Tắc nghẽn</span></div>
+            <div class="legend-row"><span class="legend-line" style="background:#880000" aria-hidden="true"></span><span>Tắc nghiêm trọng (trễ ≥ 15 phút)</span></div>
+            <div class="legend-row"><span class="legend-line" style="background:#ea2027" aria-hidden="true"></span><span>Ùn tắc (trễ ≥ 5 phút)</span></div>
+            <div class="legend-row"><span class="legend-line" style="background:#f97316" aria-hidden="true"></span><span>Chậm (trễ 2–5 phút)</span></div>
+            <div class="legend-row"><span class="legend-line" style="background:#10ac84" aria-hidden="true"></span><span>Thông thoáng (trễ &lt; 2 phút)</span></div>
+            <div class="legend-row"><span class="legend-dot" style="background:#30336b" aria-hidden="true"></span><span>Đóng đường / thi công</span></div>
+            <div class="legend-row"><span class="legend-dot" style="background:#7434a4" aria-hidden="true"></span><span>Tai nạn giao thông</span></div>
+          </div>
+        </div>
+      </section>
 
-      <!-- Quick Incident List -->
-      <div class="bg-panelbg border border-slate-200 p-4 rounded-xl shadow-sm flex-1 flex flex-col min-h-0">
-        <div class="flex items-center justify-between mb-2">
-          <div class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Top điểm tắc hiện tại</div>
-          <span class="text-[10px] font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">Thời gian thực</span>
+      <aside class="sidebar" aria-label="Thống kê và danh sách sự cố">
+        <div class="chart-stack">
+          <section class="panel chart-panel" aria-labelledby="chartHeading">
+            <div class="panel-heading">
+              <div>
+                <h3 id="chartHeading">Phân loại sự cố</h3>
+                <p id="chartSummary">Tỷ trọng theo loại sự cố trong lần cập nhật gần nhất.</p>
+              </div>
+            </div>
+            <div class="chart-body">
+              <div class="chart-canvas-wrap">
+                <canvas id="incidentChart" role="img" aria-label="Biểu đồ phân loại sự cố giao thông"></canvas>
+                <div id="chartCenter" class="chart-center" aria-hidden="true">
+                  <strong id="chartCenterValue">0</strong>
+                  <span>sự cố</span>
+                </div>
+                <div id="chartEmpty" class="chart-empty" hidden>Chưa có dữ liệu sự cố<br>cho thành phố này.</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel chart-insight" aria-labelledby="chartInsightHeading">
+            <div class="panel-heading">
+              <h3 id="chartInsightHeading">Loại sự cố nổi bật</h3>
+            </div>
+            <div class="chart-insight-body">
+              <strong id="chartTopType" class="chart-insight-type">Đang tải dữ liệu…</strong>
+              <div class="chart-insight-stats">
+                <span id="chartTopCount">— sự cố</span>
+                <span id="chartTopShare">—%</span>
+              </div>
+              <div class="chart-share-track" aria-hidden="true"><span id="chartTopBar"></span></div>
+            </div>
+          </section>
         </div>
-        <input id="searchInput" type="text" placeholder="Tìm tên đường..."
-               class="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-200 focus:border-blue-400 mb-2">
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[11px] text-slate-600">
-          <button id="chipJam" class="flex items-center space-x-1 font-medium opacity-100 transition">
-            <span class="w-2.5 h-2.5 rounded-full bg-severe"></span><span>Traffic Jam</span>
-          </button>
-          <button id="chipClosed" class="flex items-center space-x-1 font-medium opacity-100 transition">
-            <span class="w-2.5 h-2.5 rounded-full bg-[#2D3436]"></span><span>Road Closed</span>
-          </button>
-          <button id="chipWorks" class="flex items-center space-x-1 font-medium opacity-100 transition">
-            <span class="w-2.5 h-2.5 rounded-full bg-[#475569]"></span><span>Road Works</span>
-          </button>
-          <button id="chipAccident" class="flex items-center space-x-1 font-medium opacity-100 transition">
-            <span class="w-2.5 h-2.5 rounded-full bg-[#9B59B6]"></span><span>Tai nạn</span>
-          </button>
-        </div>
-        <div id="incidentList" class="space-y-2 text-xs overflow-y-auto flex-1 min-h-0 pr-1">
-          <!-- Populated by JavaScript -->
-        </div>
-      </div>
-    </aside>
+
+        <section class="panel incident-panel" aria-labelledby="incidentHeading">
+          <div class="panel-heading">
+            <div>
+              <h3 id="incidentHeading">Top điểm tắc hiện tại</h3>
+              <p id="incidentListSummary" aria-live="polite">Chọn một mục để định vị trên bản đồ</p>
+            </div>
+          </div>
+          <div class="incident-tools">
+            <label class="search-label" for="searchInput">Tìm theo tên đường</label>
+            <input id="searchInput" class="search-input" type="search" name="road-search" autocomplete="off" placeholder="Ví dụ: Nguyễn Trãi…">
+            <div class="filter-chips" aria-label="Lọc loại sự cố">
+              <button id="chipAll" class="filter-chip" type="button" aria-pressed="true">Tất cả</button>
+              <button id="chipJam" class="filter-chip" type="button" aria-pressed="false"><span class="legend-dot" style="background:#ea2027" aria-hidden="true"></span>Ùn tắc</button>
+              <button id="chipClosed" class="filter-chip" type="button" aria-pressed="false"><span class="legend-dot" style="background:#30336b" aria-hidden="true"></span>Đóng đường</button>
+              <button id="chipWorks" class="filter-chip" type="button" aria-pressed="false"><span class="legend-dot" style="background:#475569" aria-hidden="true"></span>Thi công</button>
+              <button id="chipAccident" class="filter-chip" type="button" aria-pressed="false"><span class="legend-dot" style="background:#7434a4" aria-hidden="true"></span>Tai nạn</button>
+            </div>
+          </div>
+          <div class="incident-list-wrap">
+            <ol id="incidentList" aria-label="Top điểm ùn tắc"></ol>
+            <p id="incidentEmpty" class="empty-state" hidden>Không tìm thấy điểm tắc phù hợp. Hãy thử đổi từ khóa hoặc bộ lọc.</p>
+            <p id="dataMessage" class="data-message" data-state="ready" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+      </aside>
+    </div>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script type="module" src="/static/app.js?v=7.8"></script>
 </body>
 </html>

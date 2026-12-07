@@ -4,6 +4,7 @@
     "city_name": "Hà Nội",
     "center": [21.0285, 105.8542],
     "zoom": 12,
+    "tier": 1,
     "bbox": {
       "min_lon": 105.70,
       "min_lat": 20.90,
@@ -16,6 +17,7 @@
     "city_name": "TP. Hồ Chí Minh",
     "center": [10.7769, 106.7009],
     "zoom": 12,
+    "tier": 1,
     "bbox": {
       "min_lon": 106.55,
       "min_lat": 10.65,
@@ -28,11 +30,103 @@
     "city_name": "Đà Nẵng",
     "center": [16.0544, 108.2022],
     "zoom": 13,
+    "tier": 1,
     "bbox": {
       "min_lon": 108.10,
       "min_lat": 15.95,
       "max_lon": 108.35,
       "max_lat": 16.15
+    }
+  },
+  {
+    "city_id": "HPH",
+    "city_name": "Hải Phòng",
+    "center": [20.8449, 106.6881],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 106.55,
+      "min_lat": 20.75,
+      "max_lon": 106.85,
+      "max_lat": 20.95
+    }
+  },
+  {
+    "city_id": "CTO",
+    "city_name": "Cần Thơ",
+    "center": [10.0452, 105.7469],
+    "zoom": 13,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.60,
+      "min_lat": 9.95,
+      "max_lon": 105.85,
+      "max_lat": 10.15
+    }
+  },
+  {
+    "city_id": "BDG",
+    "city_name": "Bình Dương",
+    "center": [10.9804, 106.6519],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 106.55,
+      "min_lat": 10.88,
+      "max_lon": 106.82,
+      "max_lat": 11.12
+    }
+  },
+  {
+    "city_id": "DNI",
+    "city_name": "Đồng Nai",
+    "center": [10.9574, 106.8427],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 106.74,
+      "min_lat": 10.85,
+      "max_lon": 107.02,
+      "max_lat": 11.05
+    }
+  },
+  {
+    "city_id": "KHA",
+    "city_name": "Khánh Hòa",
+    "center": [12.2388, 109.1967],
+    "zoom": 13,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 109.10,
+      "min_lat": 12.15,
+      "max_lon": 109.28,
+      "max_lat": 12.35
+    }
+  },
+  {
+    "city_id": "HUE",
+    "city_name": "Huế",
+    "center": [16.4637, 107.5909],
+    "zoom": 13,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 107.48,
+      "min_lat": 16.38,
+      "max_lon": 107.70,
+      "max_lat": 16.55
+    }
+  },
+  {
+    "city_id": "QNI",
+    "city_name": "Quảng Ninh",
+    "center": [20.9599, 107.0425],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 106.92,
+      "min_lat": 20.88,
+      "max_lon": 107.22,
+      "max_lat": 21.05
     }
   }
 ]

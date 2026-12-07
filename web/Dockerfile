@@ -2,14 +2,8 @@ FROM python:3.10-slim
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-RUN pip install --no-cache-dir fastapi uvicorn
+COPY web/requirements-web.txt ./requirements-web.txt
+RUN pip install --no-cache-dir -r requirements-web.txt
 
 COPY web/ ./web/
 COPY config/ ./config/

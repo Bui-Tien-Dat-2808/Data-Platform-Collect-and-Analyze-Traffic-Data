@@ -205,7 +205,11 @@ def read_latest_minio_batch():
     available_objects = {}
 
     with open(LOCAL_CITIES_CONFIG, "r", encoding="utf-8") as file:
-        expected_city_ids = [city["city_id"] for city in json.load(file)]
+        expected_city_ids = [
+            city["city_id"]
+            for city in json.load(file)
+            if int(city.get("tier", 1)) == 1
+        ]
 
     for city_id in expected_city_ids:
         for day_offset in (1, 0):

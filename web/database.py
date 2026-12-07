@@ -5,6 +5,7 @@ Database connection pool and query utilities for Traffic Intelligence Web API.
 import os
 import json
 import logging
+import threading
 from typing import List, Dict, Any, Optional
 import psycopg2
 from psycopg2 import pool
@@ -23,40 +24,81 @@ DB_PASS = os.getenv("POSTGRES_PASSWORD", "")
 
 logger = logging.getLogger("TrafficDB")
 
-# Connection Pool
-try:
-    db_pool = psycopg2.pool.ThreadedConnectionPool(
-        minconn=2,
-        maxconn=10,
-        host=DB_HOST,
-        port=DB_PORT,
-        dbname=DB_NAME,
-        user=DB_USER,
-        password=DB_PASS
-    )
-    logger.info("Database connection pool initialized successfully.")
-except Exception as e:
-    logger.error(f"Failed to initialize database pool: {e}")
-    db_pool = None
+db_pool: Optional[pool.ThreadedConnectionPool] = None
+_pool_lock = threading.Lock()
+
+
+def _init_db_pool() -> Optional[pool.ThreadedConnectionPool]:
+    """Initialize the PostgreSQL threaded connection pool if not already created."""
+    global db_pool
+    with _pool_lock:
+        if db_pool is not None:
+            return db_pool
+        try:
+            db_pool = pool.ThreadedConnectionPool(
+                minconn=2,
+                maxconn=10,
+                host=DB_HOST,
+                port=DB_PORT,
+                dbname=DB_NAME,
+                user=DB_USER,
+                password=DB_PASS,
+            )
+            logger.info("Database connection pool initialized successfully.")
+        except Exception as e:
+            logger.error("Failed to initialize database pool: %s", e)
+            db_pool = None
+        return db_pool
+
+
+_init_db_pool()
+
 
 def get_db_connection():
+    """Acquire a pooled PostgreSQL connection, lazily initializing the pool if needed."""
+    if db_pool is None:
+        _init_db_pool()
     if db_pool is None:
         raise ConnectionError("Database connection pool is not available.")
     return db_pool.getconn()
 
-def release_db_connection(conn):
+
+def release_db_connection(conn, close: bool = False):
+    """Return a connection to the pool, closing it if requested or already closed."""
     if db_pool and conn:
-        db_pool.putconn(conn)
+        db_pool.putconn(conn, close=close or bool(getattr(conn, "closed", 0)))
+
+
+def check_db_health() -> bool:
+    """Execute a lightweight SELECT 1 probe against PostgreSQL. Never raises."""
+    conn = None
+    had_error = False
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1;")
+            cur.fetchone()
+        return True
+    except Exception as e:
+        had_error = True
+        logger.warning("Database health check failed: %s", e)
+        return False
+    finally:
+        if conn is not None:
+            try:
+                release_db_connection(conn, close=had_error)
+            except Exception:
+                pass
 
 def get_monitored_cities() -> List[Dict[str, Any]]:
-    """Retrieve all monitored metropolitan cities."""
+    """Retrieve all monitored metropolitan cities ordered by polling tier and name."""
     conn = get_db_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
-                SELECT city_id, city_name, center_latitude, center_longitude, default_zoom
+                SELECT city_id, city_name, center_latitude, center_longitude, default_zoom, tier
                 FROM dim_city
-                ORDER BY city_name ASC;
+                ORDER BY tier ASC, city_name ASC;
             """)
             return cur.fetchall()
     finally:
@@ -94,21 +136,23 @@ def get_live_city_incidents(city_id: str) -> List[Dict[str, Any]]:
                     f.longitude,
                     f.geometry_type,
                     f.geometry_coordinates,
-                    f.fetched_at_vn,
-                    -- Color code & congestion level similar to Google Maps
+                    TO_CHAR(f.fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI:SS') AS fetched_at_vn,
+                    -- Color code & congestion level aligned with frontend Legend
                     CASE 
-                        WHEN f.incident_type = 1 THEN 'accident'       -- Orange/Purple
-                        WHEN f.incident_type IN (7, 8, 9) THEN 'closure'-- Gray/Blue
-                        WHEN f.delay_minutes >= 5.0 OR f.magnitude >= 3 THEN 'severe'   -- Red (Tắc nghẽn nghiêm trọng)
-                        WHEN f.delay_minutes >= 2.0 OR f.magnitude = 2 THEN 'moderate'  -- Yellow/Orange (Ùn ứ vừa)
-                        ELSE 'light'                                   -- Green / Yellow nhạt (Chậm nhẹ)
+                        WHEN f.incident_type = 1 THEN 'accident'
+                        WHEN f.incident_type IN (7, 8, 9) THEN 'closure'
+                        WHEN f.delay_minutes >= 15.0 THEN 'standstill'
+                        WHEN f.delay_minutes >= 5.0 OR f.magnitude >= 3 THEN 'severe'
+                        WHEN f.delay_minutes >= 2.0 OR f.magnitude = 2 THEN 'moderate'
+                        ELSE 'light'
                     END AS congestion_severity,
                     CASE 
-                        WHEN f.incident_type = 1 THEN '#E056FD'        -- Tím/Cam tai nạn
-                        WHEN f.incident_type IN (7, 8, 9) THEN '#30336B'-- Đóng đường / Thi công
-                        WHEN f.delay_minutes >= 5.0 OR f.magnitude >= 3 THEN '#EA2027'   -- Đỏ rực
-                        WHEN f.delay_minutes >= 2.0 OR f.magnitude = 2 THEN '#FFC312'  -- Vàng cam
-                        ELSE '#10AC84'                                   -- Xanh ngọc / Nhẹ
+                        WHEN f.incident_type = 1 THEN '#7434A4'
+                        WHEN f.incident_type IN (7, 8, 9) THEN '#30336B'
+                        WHEN f.delay_minutes >= 15.0 THEN '#880000'
+                        WHEN f.delay_minutes >= 5.0 OR f.magnitude >= 3 THEN '#EA2027'
+                        WHEN f.delay_minutes >= 2.0 OR f.magnitude = 2 THEN '#F97316'
+                        ELSE '#10AC84'
                     END AS color_hex
                 FROM fact_traffic_incidents f
                 JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc

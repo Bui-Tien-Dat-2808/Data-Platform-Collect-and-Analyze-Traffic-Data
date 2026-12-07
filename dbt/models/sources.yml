@@ -10,3 +10,6 @@ sources:
 
       - name: stg_traffic_incidents
         description: "Bảng dữ liệu sự cố giao thông tầng Silver nạp vào PostgreSQL phục vụ dbt modeling"
+
+      - name: stg_cities
+        description: "Danh mục thành phố/tỉnh thành đồng bộ từ config/cities_config.json"

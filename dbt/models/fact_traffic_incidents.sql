@@ -1,6 +1,10 @@
 {{ config(
     materialized='incremental',
-    unique_key='fact_id'
+    unique_key='fact_id',
+    post_hook=[
+        "CREATE INDEX IF NOT EXISTS idx_fact_incidents_city_fetched ON {{ this }} (city_id, fetched_at_utc DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_fact_incidents_fact_id ON {{ this }} (fact_id)"
+    ]
 ) }}
 
 WITH source_data AS (

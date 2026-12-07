@@ -11,9 +11,14 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-traffic_dw}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   # ---------------------------------------------
   # 2. MINIO (Object Storage - Bronze & Silver)
@@ -28,8 +33,8 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?Set MINIO_SECRET_KEY in .env}
     command: server /data --console-address ":9001"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
 
@@ -92,7 +97,8 @@ services:
           airflow users create --username admin --firstname Admin --lastname User --role Admin --email admin@traffic.local --password "$$AIRFLOW_ADMIN_PASSWORD"
         fi
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
 
   airflow-webserver:
     image: apache/airflow:2.8.1-python3.10
@@ -107,7 +113,7 @@ services:
       AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}'
       _PIP_ADDITIONAL_REQUIREMENTS: requests python-dotenv minio pandas pyarrow psycopg2-binary dbt-postgres
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ../airflow/dags:/opt/airflow/dags
       - ../airflow/logs:/opt/airflow/logs
@@ -117,8 +123,10 @@ services:
       - ../dbt:/opt/airflow/dbt
       - ../data:/opt/airflow/data
     depends_on:
-      - postgres
-      - airflow-init
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
     command: webserver
 
   airflow-scheduler:
@@ -143,6 +151,7 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?Set MINIO_SECRET_KEY in .env}
       TOMTOM_API_KEY: ${TOMTOM_API_KEY:?Set TOMTOM_API_KEY in .env}
       STRICT_OBJECT_STORAGE: ${STRICT_OBJECT_STORAGE:-true}
+      RETENTION_DAYS: ${RETENTION_DAYS:-7}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_TOPIC_TRAFFIC_RAW: ${KAFKA_TOPIC_TRAFFIC_RAW:-traffic.raw.tomtom}
     volumes:
@@ -155,7 +164,7 @@ services:
       - ../data:/opt/airflow/data
     depends_on:
       postgres:
-        condition: service_started
+        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
       kafka:
@@ -178,13 +187,18 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
+      MAP4D_API_KEY: ${MAP4D_API_KEY:-}
+      MAP4D_SDK_VERSION: ${MAP4D_SDK_VERSION:-2.4}
+      TOMTOM_API_KEY: ${TOMTOM_API_KEY:-}
+      ON_DEMAND_CACHE_TTL_MINUTES: ${ON_DEMAND_CACHE_TTL_MINUTES:-10}
     ports:
       - "8000:8000"
     volumes:
       - ../web:/app/web
       - ../config:/app/config
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
 
 volumes:
   postgres_data:

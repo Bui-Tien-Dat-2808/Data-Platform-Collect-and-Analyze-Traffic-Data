@@ -23,7 +23,11 @@ class FakeIncidentMinio:
 
 class MinioBatchReadTests(unittest.TestCase):
     def test_incident_reader_selects_latest_complete_city_batch(self):
-        cities = json.loads(bronze_to_silver_incidents.LOCAL_CITIES_CONFIG.read_text(encoding="utf-8"))
+        cities = [
+            city
+            for city in json.loads(bronze_to_silver_incidents.LOCAL_CITIES_CONFIG.read_text(encoding="utf-8"))
+            if int(city.get("tier", 1)) == 1
+        ]
         today = datetime.now(timezone.utc).date()
         older_batch = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y%m%d_%H%M%S")
         latest_batch = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -48,7 +52,11 @@ class MinioBatchReadTests(unittest.TestCase):
         self.assertTrue(all(latest_batch in name for name in read_objects))
 
     def test_incident_reader_rejects_incomplete_latest_batch(self):
-        cities = json.loads(bronze_to_silver_incidents.LOCAL_CITIES_CONFIG.read_text(encoding="utf-8"))
+        cities = [
+            city
+            for city in json.loads(bronze_to_silver_incidents.LOCAL_CITIES_CONFIG.read_text(encoding="utf-8"))
+            if int(city.get("tier", 1)) == 1
+        ]
         today = datetime.now(timezone.utc).date()
         batch = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         object_names = [

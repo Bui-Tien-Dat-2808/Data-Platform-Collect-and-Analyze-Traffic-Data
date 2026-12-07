@@ -4,6 +4,7 @@ Polls TomTom Incident Details API for all configured cities,
 tags city metadata, normalizes geometry/delays, and publishes batches to Kafka.
 """
 
+import argparse
 import os
 import sys
 import json
@@ -158,16 +159,24 @@ def save_json_atomic(path, payload, max_retries=3):
 # ----------------------------------------------------
 # 4. MAIN COLLECTOR EXECUTION
 # ----------------------------------------------------
-def run_multi_city_collector(config_path=CONFIG_PATH):
+def run_multi_city_collector(config_path=CONFIG_PATH, include_all_tiers=False):
     if not TOMTOM_API_KEY:
         raise ValueError("TOMTOM_API_KEY is not defined in environment variables or .env")
 
-    cities = load_cities_config(config_path)
+    all_cities = load_cities_config(config_path)
+    cities = (
+        all_cities
+        if include_all_tiers
+        else [city for city in all_cities if int(city.get("tier", 1)) == 1]
+    )
     all_city_results = {}
     batch_timestamp = datetime.now(timezone.utc)
     ts_str = batch_timestamp.strftime("%Y%m%d_%H%M%S")
 
-    logger.info(f"Starting Multi-City collection for {len(cities)} cities...")
+    logger.info(
+        f"Starting Multi-City collection for {len(cities)} cities "
+        f"(include_all_tiers={include_all_tiers})..."
+    )
 
     for city in cities:
         c_id = city["city_id"]
@@ -221,4 +230,11 @@ def run_multi_city_collector(config_path=CONFIG_PATH):
     return all_city_results
 
 if __name__ == "__main__":
-    run_multi_city_collector()
+    parser = argparse.ArgumentParser(description="Multi-city TomTom incident collector")
+    parser.add_argument(
+        "--all-tiers",
+        action="store_true",
+        help="Collect both Tier 1 and Tier 2 cities instead of Tier 1 only",
+    )
+    args = parser.parse_args()
+    run_multi_city_collector(include_all_tiers=args.all_tiers)

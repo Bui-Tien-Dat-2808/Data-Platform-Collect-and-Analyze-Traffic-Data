@@ -76,6 +76,26 @@ def fetch_traffic_flow(lat: float, lon: float, api_key: str, max_retries: int = 
         "error": "Max retries reached without success."
     }
 
+def save_json_atomic(path, payload, max_retries=3):
+    """Write JSON atomically via a PID-scoped temp file and os.replace."""
+    target_path = Path(path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    # Windows bind mounts reject O_TRUNC while another process holds the file open;
+    # writing a temp file then renaming avoids truncating it in place.
+    tmp_path = target_path.with_name(f"{target_path.name}.{os.getpid()}.tmp")
+    for attempt in range(max_retries):
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, target_path)
+            return
+        except OSError as error:
+            if attempt == max_retries - 1:
+                raise
+            logger.warning(f"Saving {target_path.name} failed ({error}); retrying in 1s...")
+            time.sleep(1)
+
+
 def run_collector(config_path: str = "config/hanoi_corridors.json"):
     """
     Main ingestion execution loop across all configured monitoring points.
@@ -133,9 +153,8 @@ def run_collector(config_path: str = "config/hanoi_corridors.json"):
     logger.info(f"Cycle completed. Collected {len(collected_records)} raw records.")
 
     # Save local copy
-    sample_file = "collector/sample_batch.json"
-    with open(sample_file, "w", encoding="utf-8") as f:
-        json.dump(collected_records, f, indent=2, ensure_ascii=False)
+    sample_file = Path("collector/sample_batch.json")
+    save_json_atomic(sample_file, collected_records)
     logger.info(f"Sample data persisted to {sample_file}")
 
     publish_batch(
