@@ -24,7 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 load_dotenv(PROJECT_ROOT / ".env")
 
-TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
+TOMTOM_API_KEY = (os.getenv("TOMTOM_API_KEY") or "").strip()
 
 KAFKA_TOPIC_TRAFFIC_RAW = os.getenv("KAFKA_TOPIC_TRAFFIC_RAW", "traffic.raw.tomtom")
 

@@ -28,7 +28,7 @@ from config.storage import (
     upload_file,
 )
 
-TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
+TOMTOM_API_KEY = (os.getenv("TOMTOM_API_KEY") or "").strip()
 
 API_URL = (
     "https://api.tomtom.com/traffic/services/5/incidentDetails"
