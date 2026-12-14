@@ -23,7 +23,7 @@ logger = logging.getLogger("TomTomCollector")
 # Load environment variables
 load_dotenv(PROJECT_ROOT / ".env")
 
-TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
+TOMTOM_API_KEY = (os.getenv("TOMTOM_API_KEY") or "").strip()
 KAFKA_TOPIC_TRAFFIC_RAW = os.getenv("KAFKA_TOPIC_TRAFFIC_RAW", "traffic.raw.tomtom")
 
 FLOW_SEGMENT_URL = "https://api.tomtom.com/traffic/services/4/flowSegmentData/relative0/10/json"
