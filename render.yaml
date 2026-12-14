@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: urban-traffic-intelligence
+    runtime: docker
+    dockerfilePath: ./web/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: POSTGRES_SSLMODE
+        value: require
+      - key: MAP4D_API_KEY
+        sync: false
+      - key: MAP4D_SDK_VERSION
+        value: "2.4"
+      - key: TOMTOM_API_KEY
+        sync: false
+      - key: CORS_ALLOW_ORIGINS
+        sync: false
+      - key: ON_DEMAND_CACHE_TTL_MINUTES
+        value: "10"

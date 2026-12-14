@@ -1,0 +1,1169 @@
+const REFRESH_INTERVAL_SECONDS = 60;
+
+let map = null;
+let activeMapOverlays = [];
+let popupMarker = null;
+let popupOpen = false;
+let currentCity = 'HAN';
+let refreshCountdown = REFRESH_INTERVAL_SECONDS;
+let chartInstance = null;
+let allIncidents = [];
+let listFeatures = [];
+let focusedId = null;
+let requestSequence = 0;
+let activeCategory = 'all';
+let activeCameraAnimId = null;
+let focusPulseMarker = null;
+let hoveredIncidentId = null;
+const kpiNumericState = {};
+const kpiAnimFrames = {};
+
+let cities = {
+  HAN: { name: 'Hà Nội', center: [21.0285, 105.8542], zoom: 12 },
+  SGN: { name: 'TP. Hồ Chí Minh', center: [10.7769, 106.7009], zoom: 12 },
+  DAD: { name: 'Đà Nẵng', center: [16.0544, 108.2022], zoom: 13 }
+};
+
+const chartColorByLabel = {
+  'Traffic Jam': '#ea2027',
+  'Road Closed': '#30336b',
+  'Road Works': '#475569',
+  'Lane Closed': '#64748b',
+  Accident: '#7434a4',
+  'Broken Down Vehicle': '#b45309',
+  Flooding: '#0369a1',
+  Rain: '#1d4ed8',
+  'Dangerous Conditions': '#c2410c',
+  Fog: '#475569',
+  Wind: '#0e7490',
+  Ice: '#0369a1',
+  Unknown: '#64748b'
+};
+const fallbackChartColors = ['#b42332', '#b45309', '#7434a4', '#30336b', '#087443', '#1d4ed8'];
+
+async function initializeDashboard() {
+  await loadCitiesConfig();
+  setupEventListeners();
+  const dashboardLoad = loadDashboardData(currentCity, { showListSkeleton: true });
+  const mapLoad = loadMap4dAndInitialize();
+  await dashboardLoad;
+  await mapLoad;
+  startAutoRefreshTimer();
+}
+
+async function loadMap4dAndInitialize() {
+  try {
+    const configResponse = await fetch('/api/map-config');
+    if (!configResponse.ok) throw new Error(`Map config returned HTTP ${configResponse.status}`);
+    const config = await configResponse.json();
+    if (config.status !== 'success' || !config.api_key) {
+      throw new Error('MAP4D_API_KEY chưa được cấu hình');
+    }
+
+    await waitForMap4d(config.api_key, config.version);
+    initMap();
+    if (allIncidents.length === 0) {
+      applyFocus();
+    }
+  } catch (error) {
+    console.error('Không thể khởi tạo bản đồ Map4D:', error);
+    const mapElement = document.getElementById('map');
+    mapElement.setAttribute('data-map-error', 'true');
+    mapElement.innerHTML = '<div class="map-load-error" role="alert"><strong>Không thể tải bản đồ Map4D</strong><span>Dữ liệu giao thông vẫn được cập nhật bình thường.</span></div>';
+  }
+}
+
+function waitForMap4d(apiKey, version = '2.4') {
+  if (window.map4d && typeof window.map4d.Map === 'function') {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let pollId;
+    let timeoutId;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      window.clearInterval(pollId);
+      window.clearTimeout(timeoutId);
+      callback(value);
+    };
+    const resolveWhenReady = () => {
+      if (window.map4d && typeof window.map4d.Map === 'function') {
+        finish(resolve);
+        return true;
+      }
+      return false;
+    };
+
+    window.onMap4dReady = () => {
+      if (!resolveWhenReady()) {
+        finish(reject, new Error('Map4D callback fired without exposing the Map class'));
+      }
+    };
+
+    const script = document.createElement('script');
+    script.src = `https://api.map4d.vn/sdk/map/js?version=${encodeURIComponent(version)}&key=${encodeURIComponent(apiKey)}&callback=onMap4dReady`;
+    script.async = true;
+
+    timeoutId = window.setTimeout(() => {
+      finish(reject, new Error('Map4D SDK không phản hồi trong 12 giây'));
+    }, 12000);
+    pollId = window.setInterval(resolveWhenReady, 100);
+
+    script.onload = () => {
+      if (!resolveWhenReady()) {
+        finish(reject, new Error('Map4D SDK đã tải nhưng không cung cấp lớp Map'));
+      }
+    };
+    script.onerror = () => finish(reject, new Error('Không tải được SDK Map4D; kiểm tra key, domain hoặc kết nối'));
+    document.head.appendChild(script);
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initializeDashboard, { once: true });
+} else {
+  initializeDashboard();
+}
+
+async function loadCitiesConfig() {
+  try {
+    const response = await fetch('/api/cities');
+    if (!response.ok) throw new Error(`Cities API returned HTTP ${response.status}`);
+    const result = await response.json();
+    if (result.status !== 'success' || !Array.isArray(result.data) || result.data.length === 0) return;
+
+    const nextCities = {};
+    const citySelect = document.getElementById('citySelect');
+    citySelect.replaceChildren();
+
+    result.data.forEach((city) => {
+      nextCities[city.city_id] = {
+        name: city.city_name,
+        center: [Number(city.center_latitude), Number(city.center_longitude)],
+        zoom: Number(city.default_zoom) || 12
+      };
+      const option = document.createElement('option');
+      option.value = city.city_id;
+      option.textContent = city.city_name;
+      citySelect.appendChild(option);
+    });
+
+    cities = nextCities;
+    if (!cities[currentCity]) currentCity = result.data[0].city_id;
+    citySelect.value = currentCity;
+  } catch (error) {
+    console.warn('Không thể tải danh sách thành phố; dùng cấu hình mặc định.', error);
+  }
+}
+
+function initMap() {
+  const defaultCity = cities[currentCity];
+  map = new window.map4d.Map(document.getElementById('map'), {
+    center: { lat: defaultCity.center[0], lng: defaultCity.center[1] },
+    zoom: defaultCity.zoom,
+    controls: true
+  });
+  updateMapCityName();
+  const mapElement = document.getElementById('map');
+  mapElement.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const markerElement = event.target.closest('[data-incident-id]');
+    if (!markerElement) return;
+    event.preventDefault();
+    selectIncident(markerElement.dataset.incidentId, { keyboard: true });
+  });
+  mapElement.addEventListener('click', (event) => {
+    if (event.target.closest('[data-popup-close]')) {
+      event.stopPropagation();
+      closeIncidentPopups();
+    }
+  });
+  ['pointerdown', 'wheel', 'touchstart'].forEach((eventName) => {
+    mapElement.addEventListener(eventName, cancelCameraAnimation, { passive: true });
+  });
+
+  popupMarker = new window.map4d.Marker({
+    position: { lat: defaultCity.center[0], lng: defaultCity.center[1] },
+    iconView: '<div aria-hidden="true" style="width:1px;height:1px;opacity:0;pointer-events:none"></div>',
+    anchor: { x: 0.5, y: 0.5 },
+    zIndex: 2000
+  });
+
+  // Lắng nghe sự kiện click và hover trên các Polyline và Marker của Map4D
+  map.addListener('click', (args) => {
+    if (args?.polyline?.onClick) {
+      args.polyline.onClick(args);
+    }
+  }, { polyline: true });
+
+  map.addListener('click', (args) => {
+    if (args?.marker?.onClick) {
+      args.marker.onClick(args);
+    }
+  }, { marker: true });
+
+  map.addListener('mouseOver', (args) => {
+    if (args?.polyline?.onMouseOver) {
+      args.polyline.onMouseOver(args);
+    }
+  }, { polyline: true });
+
+  map.addListener('mouseOut', (args) => {
+    if (args?.polyline?.onMouseOut) {
+      args.polyline.onMouseOut(args);
+    }
+  }, { polyline: true });
+
+  if (allIncidents.length > 0) {
+    renderIncidents(allIncidents);
+  }
+}
+
+function cancelCameraAnimation() {
+  if (activeCameraAnimId !== null) {
+    window.cancelAnimationFrame(activeCameraAnimId);
+    activeCameraAnimId = null;
+  }
+}
+
+function extractLatLng(target) {
+  if (!target) return null;
+  const lat = typeof target.lat === 'function' ? target.lat() : Number(target.lat);
+  const lng = typeof target.lng === 'function' ? target.lng() : Number(target.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return { lat, lng };
+}
+
+function getCurrentCameraState() {
+  if (!map) return null;
+  try {
+    if (typeof map.getCamera === 'function') {
+      const camera = map.getCamera();
+      const target = camera && typeof camera.getTarget === 'function'
+        ? extractLatLng(camera.getTarget())
+        : null;
+      const zoom = camera && typeof camera.getZoom === 'function'
+        ? Number(camera.getZoom())
+        : NaN;
+      if (target && Number.isFinite(zoom)) {
+        return { lat: target.lat, lng: target.lng, zoom };
+      }
+    }
+    const center = typeof map.getCenter === 'function' ? extractLatLng(map.getCenter()) : null;
+    const zoom = typeof map.getZoom === 'function' ? Number(map.getZoom()) : NaN;
+    if (center && Number.isFinite(zoom)) {
+      return { lat: center.lat, lng: center.lng, zoom };
+    }
+  } catch (error) {
+    console.warn('Không đọc được trạng thái camera Map4D hiện tại.', error);
+  }
+  const fallbackCity = cities[currentCity];
+  return fallbackCity
+    ? { lat: fallbackCity.center[0], lng: fallbackCity.center[1], zoom: fallbackCity.zoom }
+    : null;
+}
+
+function applyCameraImmediate(latLng, zoom) {
+  if (!map) return;
+  if (typeof map.getCamera === 'function' && typeof map.moveCamera === 'function') {
+    const camera = map.getCamera();
+    if (camera && typeof camera.setTarget === 'function' && typeof camera.setZoom === 'function') {
+      camera.setTarget(latLng);
+      camera.setZoom(zoom);
+      map.moveCamera(camera);
+      return;
+    }
+  }
+  if (typeof map.setCenter === 'function') map.setCenter(latLng);
+  if (typeof map.setZoom === 'function') map.setZoom(zoom);
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function moveMapCamera(latLng, zoom, animate = true, options = {}) {
+  if (!map) return;
+  const { duration = null, onComplete = null, flyArc = false } = options;
+  cancelCameraAnimation();
+
+  const targetLat = Number(latLng.lat);
+  const targetLng = Number(latLng.lng);
+  const targetZoom = Number(zoom);
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (!animate || prefersReducedMotion) {
+    applyCameraImmediate({ lat: targetLat, lng: targetLng }, targetZoom);
+    if (typeof onComplete === 'function') onComplete();
+    return;
+  }
+
+  const start = getCurrentCameraState();
+  if (!start) {
+    applyCameraImmediate({ lat: targetLat, lng: targetLng }, targetZoom);
+    if (typeof onComplete === 'function') onComplete();
+    return;
+  }
+
+  const dLat = targetLat - start.lat;
+  const dLng = targetLng - start.lng;
+  const dZoom = targetZoom - start.zoom;
+  if (Math.abs(dLat) < 1e-6 && Math.abs(dLng) < 1e-6 && Math.abs(dZoom) < 0.01) {
+    applyCameraImmediate({ lat: targetLat, lng: targetLng }, targetZoom);
+    if (typeof onComplete === 'function') onComplete();
+    return;
+  }
+
+  const dist = Math.hypot(dLat, dLng);
+  const effectiveDuration = typeof duration === 'number'
+    ? duration
+    : (flyArc
+      ? Math.round(Math.min(1400, Math.max(850, 750 + Math.sqrt(dist) * 200)))
+      : 680);
+
+  let arc = 0;
+  if (flyArc && dist > 0.05) {
+    const midBaseZoom = (start.zoom + targetZoom) / 2;
+    const desiredCruiseZoom = Math.max(
+      6.0,
+      Math.min(midBaseZoom - 0.8, 10.5 - Math.log2(Math.max(dist, 0.15) * 4))
+    );
+    arc = Math.max(0, midBaseZoom - desiredCruiseZoom);
+  } else if (start.zoom >= 13.5 && targetZoom >= 13.5 && dist > 0.015) {
+    arc = Math.min(1.6, dist * 25);
+  }
+
+  const startTime = performance.now();
+  const step = (now) => {
+    const elapsed = now - startTime;
+    const rawProgress = Math.min(1, elapsed / effectiveDuration);
+    const eased = easeInOutCubic(rawProgress);
+
+    const lat = start.lat + dLat * eased;
+    const lng = start.lng + dLng * eased;
+    const sinProgress = Math.sin(Math.PI * rawProgress);
+    const dip = arc > 0 ? arc * sinProgress * sinProgress : 0;
+    const currentZoom = start.zoom + dZoom * eased - dip;
+
+    applyCameraImmediate({ lat, lng }, currentZoom);
+
+    if (rawProgress < 1) {
+      activeCameraAnimId = window.requestAnimationFrame(step);
+    } else {
+      activeCameraAnimId = null;
+      applyCameraImmediate({ lat: targetLat, lng: targetLng }, targetZoom);
+      if (typeof onComplete === 'function') onComplete();
+    }
+  };
+
+  activeCameraAnimId = window.requestAnimationFrame(step);
+}
+
+function getRouteBounds(route) {
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+
+  route.forEach(([lat, lng]) => {
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+  });
+
+  return {
+    minLat,
+    maxLat,
+    minLng,
+    maxLng,
+    center: { lat: (minLat + maxLat) / 2, lng: (minLng + maxLng) / 2 }
+  };
+}
+
+function getBoundsZoom(bounds, paddingPx = 64) {
+  const mapEl = document.getElementById('map');
+  const width = Math.max(200, (mapEl?.clientWidth || 800) - paddingPx * 2);
+  const height = Math.max(200, (mapEl?.clientHeight || 520) - paddingPx * 2);
+
+  const latRad = (lat) => {
+    const sin = Math.sin((lat * Math.PI) / 180);
+    const radX2 = Math.log((1 + sin) / (1 - sin)) / 2;
+    return Math.max(Math.min(radX2, Math.PI), -Math.PI) / 2;
+  };
+
+  const latFraction = (latRad(bounds.maxLat) - latRad(bounds.minLat)) / Math.PI;
+  const lngDiff = bounds.maxLng - bounds.minLng;
+  const lngFraction = (lngDiff < 0 ? lngDiff + 360 : lngDiff) / 360;
+
+  const zoomFor = (mapPx, worldPx, fraction) => {
+    if (fraction <= 0) return 16;
+    return Math.floor(Math.log(mapPx / worldPx / fraction) / Math.LN2);
+  };
+
+  const latZoom = zoomFor(height, 256, latFraction);
+  const lngZoom = zoomFor(width, 256, lngFraction);
+  return Math.min(latZoom, lngZoom, 18);
+}
+
+function setupEventListeners() {
+  document.getElementById('citySelect').addEventListener('change', (event) => {
+    currentCity = event.target.value;
+    focusedId = null;
+    closeIncidentPopups();
+    const city = cities[currentCity];
+    updateMapCityName();
+    clearMapOverlays();
+    document.getElementById('btnShowAll').hidden = true;
+    if (city) {
+      moveMapCamera({ lat: city.center[0], lng: city.center[1] }, city.zoom, true, { flyArc: true });
+    }
+    loadDashboardData(currentCity, { showListSkeleton: true });
+    resetRefreshTimer();
+  });
+
+  document.getElementById('btnShowAll').addEventListener('click', clearFocusedIncident);
+  document.getElementById('btnRefresh').addEventListener('click', () => {
+    loadDashboardData(currentCity);
+    resetRefreshTimer();
+  });
+  document.getElementById('searchInput').addEventListener('input', renderIncidentList);
+
+  const chipBindings = {
+    chipAll: 'all',
+    chipJam: 'jam',
+    chipClosed: 'closed',
+    chipWorks: 'works',
+    chipAccident: 'accident'
+  };
+  Object.entries(chipBindings).forEach(([elementId, key]) => {
+    document.getElementById(elementId).addEventListener('click', () => {
+      activeCategory = key;
+      focusedId = null;
+      closeIncidentPopups();
+      Object.entries(chipBindings).forEach(([buttonId, category]) => {
+        document.getElementById(buttonId).setAttribute('aria-pressed', String(category === activeCategory));
+      });
+      applyFocus();
+      renderIncidentList();
+    });
+  });
+}
+
+function startAutoRefreshTimer() {
+  window.setInterval(() => {
+    refreshCountdown -= 1;
+    if (refreshCountdown <= 0) {
+      loadDashboardData(currentCity);
+      resetRefreshTimer();
+    } else {
+      updateRefreshCountdown();
+    }
+  }, 1000);
+}
+
+function resetRefreshTimer() {
+  refreshCountdown = REFRESH_INTERVAL_SECONDS;
+  updateRefreshCountdown();
+}
+
+function updateRefreshCountdown() {
+  document.getElementById('refreshTimer').textContent = `Tự làm mới sau ${refreshCountdown}s`;
+}
+
+function setLoadingState(isLoading, { showListSkeleton = false } = {}) {
+  document.querySelectorAll('.kpi-card').forEach((card) => {
+    card.dataset.loading = isLoading ? 'true' : 'false';
+  });
+
+  if (!isLoading || !showListSkeleton) return;
+
+  const list = document.getElementById('incidentList');
+  const emptyState = document.getElementById('incidentEmpty');
+  const summary = document.getElementById('incidentListSummary');
+  if (!list) return;
+
+  if (emptyState) emptyState.hidden = true;
+  if (summary) summary.textContent = 'Đang tải danh sách điểm tắc…';
+
+  const fragment = document.createDocumentFragment();
+  for (let i = 0; i < 5; i += 1) {
+    const row = document.createElement('li');
+    row.className = 'incident-row incident-skeleton';
+    row.setAttribute('aria-hidden', 'true');
+    row.innerHTML = '<div class="skeleton-lines"><span class="skeleton-line skeleton-title"></span><span class="skeleton-line skeleton-meta"></span></div><span class="skeleton-line skeleton-pill"></span>';
+    fragment.appendChild(row);
+  }
+  list.replaceChildren(fragment);
+}
+
+async function loadDashboardData(cityId, { showListSkeleton = false } = {}) {
+  const requestId = ++requestSequence;
+  const refreshButton = document.getElementById('btnRefresh');
+  refreshButton.disabled = true;
+  refreshButton.setAttribute('aria-busy', 'true');
+  setDataStatus('loading', 'Đang cập nhật dữ liệu…');
+  setLoadingState(true, { showListSkeleton });
+
+  try {
+    const city = encodeURIComponent(cityId);
+    const [kpiResult, incidentsResult, distributionResult] = await Promise.all([
+      fetchJson(`/api/kpi?city_id=${city}`),
+      fetchJson(`/api/incidents?city_id=${city}`),
+      fetchJson(`/api/distribution?city_id=${city}`)
+    ]);
+
+    if (requestId !== requestSequence) return;
+    if (kpiResult.status !== 'success' ||
+        incidentsResult.status !== 'success' ||
+        distributionResult.status !== 'success') {
+      throw new Error('API returned an unsuccessful response');
+    }
+
+    updateKPIs(kpiResult.data);
+    renderIncidents(incidentsResult.data);
+    updateChart(distributionResult.data);
+    setDataStatus('ready', kpiResult.data.last_updated_time
+      ? `Dữ liệu lúc ${kpiResult.data.last_updated_time}`
+      : 'Đã đồng bộ dữ liệu');
+    setDataMessage('');
+  } catch (error) {
+    if (requestId !== requestSequence) return;
+    console.error('Không thể tải dữ liệu dashboard:', error);
+    if (showListSkeleton) {
+      renderIncidentList();
+    }
+    setDataStatus('error', 'Không thể cập nhật dữ liệu');
+    setDataMessage('Kiểm tra kết nối API và cơ sở dữ liệu, sau đó chọn “Làm mới” để thử lại.', 'error');
+  } finally {
+    if (requestId === requestSequence) {
+      setLoadingState(false);
+      refreshButton.disabled = false;
+      refreshButton.removeAttribute('aria-busy');
+    }
+  }
+}
+
+async function fetchJson(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`);
+  return response.json();
+}
+
+function setDataStatus(state, message) {
+  const status = document.getElementById('dataStatus');
+  status.dataset.state = state;
+  document.getElementById('statusLabel').textContent = message;
+}
+
+function setDataMessage(message, state = 'ready') {
+  const element = document.getElementById('dataMessage');
+  element.textContent = message;
+  element.dataset.state = state;
+}
+
+function easeOutCubic(t) {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function animateKpiNumber(elementId, targetValue, decimals = 0, duration = 420) {
+  const element = document.getElementById(elementId);
+  if (!element) return;
+
+  if (kpiAnimFrames[elementId] !== undefined) {
+    window.cancelAnimationFrame(kpiAnimFrames[elementId]);
+    delete kpiAnimFrames[elementId];
+  }
+
+  const numericTarget = Number.isFinite(Number(targetValue)) ? Number(targetValue) : 0;
+  const previous = kpiNumericState[elementId];
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (prefersReducedMotion || previous === numericTarget) {
+    element.textContent = formatNumber(numericTarget, decimals);
+    kpiNumericState[elementId] = numericTarget;
+    return;
+  }
+
+  const startValue = typeof previous === 'number' && Number.isFinite(previous) ? previous : 0;
+  const delta = numericTarget - startValue;
+  if (Math.abs(delta) < 1e-6) {
+    element.textContent = formatNumber(numericTarget, decimals);
+    kpiNumericState[elementId] = numericTarget;
+    return;
+  }
+
+  const startTime = performance.now();
+  const step = (now) => {
+    const progress = Math.min(1, (now - startTime) / duration);
+    const currentValue = startValue + delta * easeOutCubic(progress);
+    element.textContent = formatNumber(currentValue, decimals);
+
+    if (progress < 1) {
+      kpiAnimFrames[elementId] = window.requestAnimationFrame(step);
+    } else {
+      delete kpiAnimFrames[elementId];
+      element.textContent = formatNumber(numericTarget, decimals);
+      kpiNumericState[elementId] = numericTarget;
+    }
+  };
+
+  kpiAnimFrames[elementId] = window.requestAnimationFrame(step);
+}
+
+function updateKPIs(kpi) {
+  animateKpiNumber('kpiIncidents', kpi.total_incidents ?? 0, 0, 420);
+  animateKpiNumber('kpiLength', kpi.total_congestion_length_km ?? 0, 1, 420);
+  animateKpiNumber('kpiDelay', kpi.avg_delay_minutes ?? 0, 1, 420);
+  document.getElementById('kpiTime').textContent = kpi.last_updated_time || 'Chưa có dữ liệu';
+  document.getElementById('kpiDate').textContent = kpi.last_updated_time ? 'Giờ Việt Nam' : '';
+  document.getElementById('kpiHotspot').textContent = kpi.top_congested_corridor || 'Chưa có điểm tắc nổi bật';
+}
+
+function updateMapCityName() {
+  const city = cities[currentCity];
+  document.getElementById('mapCityName').textContent = city ? `· ${city.name}` : '';
+}
+
+function formatNumber(value, maximumFractionDigits = 1) {
+  const number = Number(value);
+  return Number.isFinite(number)
+    ? new Intl.NumberFormat('vi-VN', { maximumFractionDigits }).format(number)
+    : '0';
+}
+
+function safeColor(value) {
+  return typeof value === 'string' && /^#[\da-f]{6}$/i.test(value) ? value : '#1e40af';
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[character]);
+}
+
+function severityBadge(item) {
+  if (Number(item.incident_type) === 1) return 'Tai nạn';
+  if ([7, 8].includes(Number(item.incident_type))) return 'Đóng đường';
+  if (Number(item.incident_type) === 9) return 'Thi công';
+  const delay = Number(item.delay_minutes) || 0;
+  if (delay >= 5) return 'Tắc nặng';
+  if (delay >= 2) return 'Ùn ứ';
+  return 'Chậm nhẹ';
+}
+
+function getCoordinates(item) {
+  const latitude = Number(item.latitude);
+  const longitude = Number(item.longitude);
+  const point = Number.isFinite(latitude) && Number.isFinite(longitude) &&
+    latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180
+    ? [latitude, longitude]
+    : null;
+  let route = [];
+
+  if (item.geometry_coordinates) {
+    try {
+      const coordinates = typeof item.geometry_coordinates === 'string'
+        ? JSON.parse(item.geometry_coordinates)
+        : item.geometry_coordinates;
+      if (Array.isArray(coordinates)) {
+        route = coordinates
+          .filter((coordinate) => Array.isArray(coordinate) && coordinate.length >= 2)
+          .map(([longitudeValue, latitudeValue]) => [Number(latitudeValue), Number(longitudeValue)])
+          .filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon) &&
+            lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180);
+      }
+    } catch (error) {
+      console.warn('Bỏ qua geometry không hợp lệ của sự cố.', error);
+    }
+  }
+
+  return { point, route };
+}
+
+function buildPopup(item) {
+  const color = safeColor(item.color_hex);
+  const roadFrom = escapeHtml(item.road_from || 'Không rõ');
+  const roadTo = escapeHtml(item.road_to || 'Không rõ');
+  const length = formatNumber(item.length_km ?? 0, 2);
+  const delay = formatNumber(item.delay_minutes ?? 0, 0);
+  return `
+    <div class="popup-card">
+      <article>
+        <div class="popup-header">
+          <h4 class="popup-title" style="color:${color}">${escapeHtml(item.type_label || 'Sự cố giao thông')}</h4>
+          <button type="button" class="popup-close" data-popup-close aria-label="Đóng ghi chú">×</button>
+        </div>
+        <p class="popup-route"><strong>Tuyến đường:</strong> ${roadFrom} → ${roadTo}</p>
+        <div class="popup-metrics">
+          <div><span class="popup-metric-label">Chiều dài</span><span class="popup-metric-value">${length} km</span></div>
+          <div><span class="popup-metric-label">Thời gian trễ</span><span class="popup-metric-value">+${delay} phút</span></div>
+        </div>
+        ${item.description ? `<p class="popup-description">${escapeHtml(item.description)}</p>` : ''}
+      </article>
+    </div>
+  `;
+}
+
+function clearFocusPulse() {
+  if (focusPulseMarker) {
+    focusPulseMarker.setMap?.(null);
+    focusPulseMarker = null;
+  }
+}
+
+function showFocusPulse(feature) {
+  clearFocusPulse();
+  if (!map || !window.map4d || !feature) return;
+  const center = feature.bounds
+    ? feature.bounds.center
+    : { lat: feature.point[0], lng: feature.point[1] };
+  const color = safeColor(feature.item?.color_hex);
+
+  focusPulseMarker = new window.map4d.Marker({
+    position: center,
+    iconView: `<div class="map-focus-pulse" style="--pulse-color:${color}" aria-hidden="true"></div>`,
+    anchor: { x: 0.5, y: 0.5 },
+    zIndex: 15
+  });
+  focusPulseMarker.setMap(map);
+}
+
+function clearMapOverlays() {
+  clearFocusPulse();
+  activeMapOverlays.forEach((overlay) => {
+    if (overlay && typeof overlay.setMap === 'function') {
+      overlay.setMap(null);
+    }
+  });
+  activeMapOverlays = [];
+}
+
+function setFeatureHoverHighlight(incidentId, isHovered) {
+  if (incidentId === null || incidentId === undefined) return;
+  if (isHovered && hoveredIncidentId !== null && hoveredIncidentId !== incidentId) {
+    setFeatureHoverHighlight(hoveredIncidentId, false);
+  }
+  if (isHovered) {
+    hoveredIncidentId = incidentId;
+  } else if (hoveredIncidentId === incidentId) {
+    hoveredIncidentId = null;
+  }
+
+  const feature = listFeatures.find(({ item }) => item.incident_id === incidentId);
+  if (feature?.roadLine) {
+    feature.roadLine.setStrokeWidth?.(isHovered ? 8.5 : 5);
+    feature.roadLine.setStrokeOpacity?.(isHovered ? 1 : 0.96);
+  }
+
+  const targetId = String(incidentId);
+  document.querySelectorAll('#map [data-incident-id]').forEach((el) => {
+    if (el.dataset.incidentId === targetId) {
+      el.classList.toggle('is-hovered', isHovered);
+    }
+  });
+}
+
+function renderIncidents(incidents) {
+  const popupWasOpen = popupOpen;
+  hoveredIncidentId = null;
+  closeIncidentPopups();
+  allIncidents = Array.isArray(incidents) ? incidents : [];
+  clearMapOverlays();
+  listFeatures = [];
+
+  allIncidents.forEach((item) => {
+    const { point, route } = getCoordinates(item);
+    if (!point) return;
+
+    const color = safeColor(item.color_hex);
+    const layers = [];
+    let roadLine = null;
+    let bounds = route.length > 1 ? getRouteBounds(route) : null;
+
+    if (!map || !window.map4d) {
+      listFeatures.push({ item, point, route, bounds, layers, roadLine });
+      return;
+    }
+
+    if (route.length > 1) {
+      const path = route.map(([lat, lng]) => ({ lat, lng }));
+
+      const roadCasing = new window.map4d.Polyline({
+        path,
+        strokeColor: '#0f172a',
+        strokeWidth: 8,
+        strokeOpacity: 0.42,
+        clickable: false,
+        zIndex: 10
+      });
+      layers.push(roadCasing);
+
+      roadLine = new window.map4d.Polyline({
+        path,
+        strokeColor: color,
+        strokeWidth: 5,
+        strokeOpacity: 0.96,
+        clickable: true,
+        zIndex: 20
+      });
+      roadLine.onClick = () => selectIncident(item.incident_id, { toggle: false });
+      roadLine.onMouseOver = () => {
+        roadLine.setStrokeWidth?.(7);
+        roadLine.setStrokeOpacity?.(1);
+      };
+      roadLine.onMouseOut = () => {
+        const listHovered = hoveredIncidentId === item.incident_id;
+        roadLine.setStrokeWidth?.(listHovered ? 8.5 : 5);
+        roadLine.setStrokeOpacity?.(listHovered ? 1 : 0.96);
+      };
+      layers.push(roadLine);
+
+      const incidentType = Number(item.incident_type);
+      if ([7, 8, 9].includes(incidentType)) {
+        const midPoint = route[Math.floor(route.length / 2)];
+        const closureMarker = createSymbolMarker(
+          midPoint,
+          'closure',
+          'M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2L12 3zm0 5v5m0 3h.01',
+          item
+        );
+        layers.push(closureMarker);
+      } else if (incidentType === 1) {
+        const accidentMarker = createSymbolMarker(
+          route[0],
+          'accident',
+          'M12 8v4m0 4h.01M10.3 3.8 2.5 18a2 2 0 0 0 1.8 3h15.4a2 2 0 0 0 1.8-3l-7.8-14.2a2 2 0 0 0-3.4 0z',
+          item
+        );
+        layers.push(accidentMarker);
+      }
+    } else {
+      const pointMarker = createPointDotMarker(point, color, item);
+      layers.push(pointMarker);
+    }
+
+    listFeatures.push({ item, point, route, bounds, layers, roadLine });
+  });
+
+  if (focusedId !== null && !listFeatures.some(({ item }) => item.incident_id === focusedId)) {
+    focusedId = null;
+  }
+
+  applyFocus();
+  if (focusedId !== null && popupWasOpen) {
+    const focused = listFeatures.find(({ item }) => item.incident_id === focusedId);
+    if (focused) openIncidentPopup(focused);
+  }
+  renderIncidentList();
+}
+
+function createSymbolMarker(latLngArr, kind, svgPath, item) {
+  const marker = new window.map4d.Marker({
+    position: { lat: latLngArr[0], lng: latLngArr[1] },
+    iconView: createMarkerIconView(
+      `map-symbol ${kind}`,
+      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${svgPath}"></path></svg>`,
+      item
+    ),
+    anchor: { x: 0.5, y: 0.5 },
+    zIndex: 30
+  });
+  marker.onClick = () => selectIncident(item.incident_id, { toggle: false });
+  return marker;
+}
+
+function createPointDotMarker(latLngArr, color, item) {
+  const marker = new window.map4d.Marker({
+    position: { lat: latLngArr[0], lng: latLngArr[1] },
+    iconView: createMarkerIconView(
+      'map-point-dot',
+      '',
+      item,
+      `background-color:${safeColor(color)}`
+    ),
+    anchor: { x: 0.5, y: 0.5 },
+    zIndex: 25
+  });
+  marker.onClick = () => selectIncident(item.incident_id, { toggle: false });
+  return marker;
+}
+
+function createMarkerIconView(className, content, item, style = '') {
+  const accessibleName = `${item.type_label || 'Sự cố giao thông'}: ${item.road_from || 'đường chưa xác định'}${item.road_to ? ` đến ${item.road_to}` : ''}. Chọn để xem chi tiết.`;
+  return `<div class="${className}" data-incident-id="${escapeHtml(item.incident_id)}" role="button" tabindex="0" aria-label="${escapeHtml(accessibleName)}"${style ? ` style="${escapeHtml(style)}"` : ''}>${content}</div>`;
+}
+
+function selectIncident(incidentId, { toggle = false, keyboard = false } = {}) {
+  const selected = listFeatures.find(({ item }) => item.incident_id === incidentId);
+  if (!selected) return;
+
+  if (toggle && focusedId === incidentId) {
+    clearFocusedIncident();
+    return;
+  }
+
+  focusedId = incidentId;
+  closeIncidentPopups();
+  applyFocus();
+  renderIncidentList();
+
+  const center = selected.bounds
+    ? selected.bounds.center
+    : { lat: selected.point[0], lng: selected.point[1] };
+  const fitZoom = selected.bounds ? getBoundsZoom(selected.bounds, 64) : 15.5;
+  const currentZoom = getCurrentCameraState()?.zoom ?? 12;
+  const baseZoom = Math.min(16.2, Math.max(15, fitZoom));
+  const targetZoom = currentZoom > baseZoom ? Math.min(16.5, currentZoom) : baseZoom;
+
+  moveMapCamera(center, targetZoom, true, {
+    duration: 680,
+    onComplete: () => {
+      if (focusedId === incidentId) {
+        openIncidentPopup(selected);
+      }
+    }
+  });
+  if (keyboard) {
+    window.requestAnimationFrame(() => {
+      document.querySelector('.incident-button[aria-pressed="true"]')?.focus({ preventScroll: true });
+    });
+  }
+}
+
+function clearFocusedIncident() {
+  focusedId = null;
+  closeIncidentPopups();
+  applyFocus();
+  renderIncidentList();
+  const city = cities[currentCity];
+  if (city) {
+    moveMapCamera({ lat: city.center[0], lng: city.center[1] }, city.zoom, true, { duration: 680 });
+  }
+}
+
+function closeIncidentPopups() {
+  if (popupMarker) {
+    popupMarker.hideInfoWindow?.();
+    popupMarker.setMap(null);
+  }
+  popupOpen = false;
+}
+
+function openIncidentPopup(feature) {
+  if (!popupMarker || !map) return;
+  const popupPoint = feature.bounds
+    ? feature.bounds.center
+    : { lat: feature.point[0], lng: feature.point[1] };
+
+  popupMarker.setPosition(popupPoint);
+  popupMarker.setInfoWindow(buildPopup(feature.item));
+  popupMarker.setMap(map);
+  popupMarker.showInfoWindow?.();
+  popupOpen = true;
+}
+
+function applyFocus() {
+  clearMapOverlays();
+  let focusedFeature = null;
+  listFeatures.forEach((feature) => {
+    const { item, layers } = feature;
+    if (!filterAllows(item)) return;
+    if (focusedId === null || item.incident_id === focusedId) {
+      if (focusedId !== null && item.incident_id === focusedId) {
+        focusedFeature = feature;
+      }
+      layers.forEach((layer) => {
+        layer.setMap(map);
+        activeMapOverlays.push(layer);
+      });
+    }
+  });
+
+  if (focusedFeature) {
+    showFocusPulse(focusedFeature);
+  } else {
+    clearFocusPulse();
+  }
+
+  const showAllButton = document.getElementById('btnShowAll');
+  showAllButton.hidden = focusedId === null;
+}
+
+function getIncidentGroup(item) {
+  const label = String(item.type_label || '').toLowerCase();
+  const type = Number(item.incident_type);
+  if (type === 1 || label.includes('accident')) return 'accident';
+  if (type === 9 || label.includes('works') || label.includes('construction')) return 'works';
+  if ([7, 8].includes(type) || label.includes('closed')) return 'closed';
+  if (type === 6 || label.includes('jam')) return 'jam';
+  return 'other';
+}
+
+function filterAllows(item) {
+  return activeCategory === 'all' || getIncidentGroup(item) === activeCategory;
+}
+
+function renderIncidentList() {
+  const query = document.getElementById('searchInput').value.trim().toLocaleLowerCase('vi');
+  const list = document.getElementById('incidentList');
+  const emptyState = document.getElementById('incidentEmpty');
+  const summary = document.getElementById('incidentListSummary');
+  const visible = listFeatures.filter(({ item }) => {
+    if (!filterAllows(item)) return false;
+    if (!query) return true;
+    return `${item.road_from || ''} ${item.road_to || ''}`.toLocaleLowerCase('vi').includes(query);
+  });
+  const selected = listFeatures.find(({ item }) => item.incident_id === focusedId);
+  const display = selected
+    ? [selected, ...visible.filter(({ item }) => item.incident_id !== focusedId)]
+    : visible;
+
+  list.replaceChildren();
+  display.forEach(({ item }, index) => {
+    const row = document.createElement('li');
+    row.className = 'incident-row';
+
+    const button = document.createElement('button');
+    button.className = 'incident-button';
+    button.type = 'button';
+    button.setAttribute('aria-pressed', String(focusedId === item.incident_id));
+    button.setAttribute('aria-label', `Điểm ${index + 1}: ${item.road_from || 'Điểm tắc'}, ${item.type_label || severityBadge(item)}, trễ ${formatNumber(item.delay_minutes || 0, 0)} phút. Xem trên bản đồ.`);
+
+    const main = document.createElement('span');
+    main.className = 'incident-main';
+    const rank = document.createElement('span');
+    rank.className = 'incident-rank';
+    rank.setAttribute('aria-hidden', 'true');
+    rank.textContent = String(index + 1);
+
+    const copy = document.createElement('span');
+    copy.className = 'incident-copy';
+    const road = document.createElement('span');
+    road.className = 'incident-road';
+    road.textContent = item.road_from || 'Điểm tắc chưa xác định';
+    const meta = document.createElement('span');
+    meta.className = 'incident-meta';
+    meta.textContent = `${item.type_label || severityBadge(item)} · ${formatNumber(item.length_km || 0, 1)} km`;
+    copy.append(road, meta);
+    main.append(rank, copy);
+
+    const delay = document.createElement('span');
+    delay.className = 'incident-delay';
+    delay.textContent = `+${formatNumber(item.delay_minutes || 0, 0)} phút`;
+    button.append(main, delay);
+    button.addEventListener('click', () => selectIncident(item.incident_id, { toggle: true }));
+    button.addEventListener('mouseenter', () => setFeatureHoverHighlight(item.incident_id, true));
+    button.addEventListener('mouseleave', () => setFeatureHoverHighlight(item.incident_id, false));
+    button.addEventListener('focus', () => setFeatureHoverHighlight(item.incident_id, true));
+    button.addEventListener('blur', () => setFeatureHoverHighlight(item.incident_id, false));
+    row.appendChild(button);
+    list.appendChild(row);
+  });
+
+  const categoryLabel = {
+    all: 'mọi loại sự cố',
+    jam: 'ùn tắc',
+    closed: 'đóng đường',
+    works: 'thi công',
+    accident: 'tai nạn'
+  }[activeCategory];
+  summary.textContent = `${formatNumber(display.length, 0)} điểm tắc · ${categoryLabel}`;
+  emptyState.hidden = display.length > 0;
+}
+
+function updateChart(distribution) {
+  const canvas = document.getElementById('incidentChart');
+  const empty = document.getElementById('chartEmpty');
+  const summary = document.getElementById('chartSummary');
+  const chartCenter = document.getElementById('chartCenter');
+  const chartCenterValue = document.getElementById('chartCenterValue');
+  const values = Array.isArray(distribution)
+    ? distribution.filter((entry) => Number(entry.incident_count) > 0)
+    : [];
+
+  canvas.hidden = values.length === 0;
+  empty.hidden = values.length > 0;
+  chartCenter.hidden = values.length === 0;
+
+  if (values.length === 0) {
+    if (chartInstance) {
+      chartInstance.destroy();
+      chartInstance = null;
+    }
+    if (kpiAnimFrames.chartCenterValue !== undefined) {
+      window.cancelAnimationFrame(kpiAnimFrames.chartCenterValue);
+      delete kpiAnimFrames.chartCenterValue;
+    }
+    kpiNumericState.chartCenterValue = 0;
+    summary.textContent = 'Chưa ghi nhận sự cố trong lần cập nhật gần nhất.';
+    chartCenterValue.textContent = '0';
+    canvas.setAttribute('aria-label', 'Chưa có dữ liệu phân loại sự cố');
+    return;
+  }
+
+  const labels = values.map(({ type_label }) => type_label || 'Khác');
+  const counts = values.map(({ incident_count }) => Number(incident_count));
+  const colors = labels.map((label, index) =>
+    chartColorByLabel[label] || fallbackChartColors[index % fallbackChartColors.length]
+  );
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  summary.textContent = 'Tỷ trọng theo loại sự cố';
+  animateKpiNumber('chartCenterValue', total, 0, 420);
+  canvas.setAttribute('aria-label', `Biểu đồ phân loại ${formatNumber(total, 0)} sự cố: ${labels.map((label, index) => `${label} ${formatNumber(counts[index], 0)}`).join(', ')}`);
+
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (chartInstance) {
+    chartInstance.data.labels = labels;
+    chartInstance.data.datasets[0].data = counts;
+    chartInstance.data.datasets[0].backgroundColor = colors;
+    chartInstance.options.animation = prefersReducedMotion ? false : { duration: 450 };
+    chartInstance.update(prefersReducedMotion ? 'none' : undefined);
+    return;
+  }
+
+  chartInstance = new Chart(canvas.getContext('2d'), {
+    type: 'doughnut',
+    data: {
+      labels,
+      datasets: [{
+        data: counts,
+        backgroundColor: colors,
+        borderColor: '#fff',
+        borderWidth: 3,
+        hoverOffset: 5
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: '58%',
+      animation: prefersReducedMotion ? false : { duration: 450 },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: '#fff',
+          titleColor: '#172033',
+          bodyColor: '#334155',
+          borderColor: '#e2e8f0',
+          borderWidth: 1,
+          callbacks: {
+            label(context) {
+              const value = Number(context.raw) || 0;
+              const datasetTotal = (context.dataset?.data || []).reduce((sum, item) => sum + (Number(item) || 0), 0);
+              const ratio = datasetTotal ? (value / datasetTotal) * 100 : 0;
+              return `${context.label}: ${formatNumber(value, 0)} (${formatNumber(ratio, 1)}%)`;
+            }
+          }
+        }
+      }
+    }
+  });
+}

@@ -1,0 +1,131 @@
+import json
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from config.sync_cities import MAX_TOMTOM_BBOX_KM2, bbox_area_km2, load_and_validate_cities
+from spark.jobs import prune_old_snapshots
+from web import on_demand
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+class CitiesCatalogTests(unittest.TestCase):
+    def test_all_cities_have_valid_tiers_and_bboxes_under_tomtom_limit(self):
+        cities = load_and_validate_cities(PROJECT_ROOT / "config" / "cities_config.json")
+        self.assertGreaterEqual(len(cities), 10)
+
+        tier1 = [c["city_id"] for c in cities if c["tier"] == 1]
+        tier2 = [c["city_id"] for c in cities if c["tier"] == 2]
+        self.assertEqual(tier1, ["HAN", "SGN", "DAD"])
+        self.assertIn("HPH", tier2)
+        self.assertIn("CTO", tier2)
+
+        raw = json.loads((PROJECT_ROOT / "config" / "cities_config.json").read_text(encoding="utf-8"))
+        for entry in raw:
+            area = bbox_area_km2(entry["bbox"])
+            self.assertGreater(area, 0)
+            self.assertLessEqual(area, MAX_TOMTOM_BBOX_KM2)
+
+
+class OnDemandCacheTests(unittest.TestCase):
+    def setUp(self):
+        on_demand._last_checked_utc.clear()
+
+    def test_tier1_and_unknown_cities_are_skipped(self):
+        res_han = on_demand.ensure_city_fresh("han")
+        res_unknown = on_demand.ensure_city_fresh("XYZ")
+        self.assertEqual(res_han["action"], "skip")
+        self.assertEqual(res_unknown["action"], "skip")
+
+    def test_tier2_fetches_once_and_hits_memory_cache_for_0_incidents(self):
+        with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=None), \
+                patch.object(on_demand, "_fetch_tomtom_incidents", return_value=[]) as mock_fetch, \
+                patch.object(on_demand, "_persist_snapshot", return_value=0) as mock_persist, \
+                patch.dict("os.environ", {"TOMTOM_API_KEY": "dummy-key", "ON_DEMAND_CACHE_TTL_MINUTES": "10"}):
+            first = on_demand.ensure_city_fresh("HPH")
+            second = on_demand.ensure_city_fresh("HPH")
+
+        self.assertEqual(first["action"], "fetched")
+        self.assertEqual(first["count"], 0)
+        self.assertEqual(second["action"], "cache_hit")
+        self.assertEqual(second["source"], "memory")
+        mock_fetch.assert_called_once()
+        mock_persist.assert_called_once_with([])
+
+    def test_tier2_hits_db_cache_when_recent_snapshot_exists(self):
+        recent = datetime.now(timezone.utc) - timedelta(minutes=3)
+        with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=recent), \
+                patch.object(on_demand, "_fetch_tomtom_incidents") as mock_fetch:
+            res = on_demand.ensure_city_fresh("CTO")
+
+        self.assertEqual(res["action"], "cache_hit")
+        self.assertEqual(res["source"], "db")
+        mock_fetch.assert_not_called()
+
+    def test_tier2_gracefully_handles_fetch_errors(self):
+        with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=None), \
+                patch.object(on_demand, "_fetch_tomtom_incidents", side_effect=RuntimeError("network down")), \
+                patch.dict("os.environ", {"TOMTOM_API_KEY": "dummy-key"}):
+            res = on_demand.ensure_city_fresh("HPH")
+
+        self.assertEqual(res["action"], "error")
+        self.assertNotIn("HPH", on_demand._last_checked_utc)
+
+
+class PruneSnapshotsTests(unittest.TestCase):
+    def test_dry_run_only_queries_counts_and_never_commits(self):
+        mock_cur = MagicMock()
+        mock_cur.fetchone.side_effect = [
+            ("stg_traffic_incidents",), (120,),
+            ("fact_traffic_incidents",), (120,),
+            ("stg_traffic_flow",), (10,),
+            ("fact_traffic_flow_15min",), (10,),
+        ]
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        with patch("spark.jobs.prune_old_snapshots.connect_postgres", return_value=mock_conn):
+            counts = prune_old_snapshots.prune_old_snapshots(retention_days=7, dry_run=True)
+
+        self.assertEqual(
+            counts,
+            {
+                "stg_traffic_incidents": 120,
+                "fact_traffic_incidents": 120,
+                "stg_traffic_flow": 10,
+                "fact_traffic_flow_15min": 10,
+            },
+        )
+        mock_conn.commit.assert_not_called()
+
+    def test_delete_mode_preserves_latest_snapshot_clause_and_commits(self):
+        mock_cur = MagicMock()
+        mock_cur.fetchone.side_effect = [
+            ("stg_traffic_incidents",),
+            ("fact_traffic_incidents",),
+            None,
+            None,
+        ]
+        mock_cur.rowcount = 50
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        with patch("spark.jobs.prune_old_snapshots.connect_postgres", return_value=mock_conn):
+            counts = prune_old_snapshots.prune_old_snapshots(retention_days=7, dry_run=False)
+
+        self.assertEqual(counts["stg_traffic_incidents"], 50)
+        self.assertEqual(counts["fact_traffic_incidents"], 50)
+        self.assertEqual(counts["stg_traffic_flow"], 0)
+        self.assertEqual(counts["fact_traffic_flow_15min"], 0)
+        mock_conn.commit.assert_called_once()
+
+        executed_sql = "\n".join(str(call.args[0]) for call in mock_cur.execute.call_args_list)
+        self.assertIn("fetched_at_utc < l.max_utc", executed_sql)
+        self.assertNotIn("agg_hourly_incident_summary", executed_sql)
+        self.assertNotIn("fact_hourly_traffic_summary", executed_sql)
+
+
+if __name__ == "__main__":
+    unittest.main()

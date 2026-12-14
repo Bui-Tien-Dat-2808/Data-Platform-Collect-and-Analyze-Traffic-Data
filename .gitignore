@@ -1,7 +1,8 @@
 # ==========================================
-# 1. BẢO MẬT: TUYỆT ĐỐI KHÔNG PUSH API KEY & MẬT KHẨU
+# 1. SECURITY & ENVIRONMENT VARIABLES
 # ==========================================
 .env
+docker/.env
 *.env
 !.env.example
 
@@ -20,11 +21,11 @@ __pycache__/
 
 # ==========================================
 # 3. DỮ LIỆU NẶNG (DATA LAKE / PARQUET / BRONZE)
-# Dữ liệu lớn không đẩy lên git, chỉ đẩy code xử lý
 # ==========================================
 data/
 data/*
 collector/sample_batch.json
+collector/sample_incidents*.json
 *.parquet
 *.snappy
 *.csv
@@ -39,17 +40,18 @@ dbt/logs/
 target/
 dbt_packages/
 logs/
+airflow/logs/
 
 # ==========================================
 # 5. DOCKER & HẠ TẦNG DATA
 # ==========================================
 postgres_data/
 minio_data/
+rustfs_data/
 kafka_data/
 
 # ==========================================
 # 6. POWER BI
-# File tạm và cache của Power BI
 # ==========================================
 *.tmp
 *.~*
@@ -64,4 +66,5 @@ kafka_data/
 *.swo
 .DS_Store
 Thumbs.db
+.agent/
 

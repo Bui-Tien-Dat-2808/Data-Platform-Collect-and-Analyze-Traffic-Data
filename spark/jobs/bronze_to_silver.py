@@ -17,11 +17,12 @@ import os
 import sys
 import json
 import logging
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from minio import Minio
 from dotenv import load_dotenv
 
 logging.basicConfig(
@@ -30,17 +31,64 @@ logging.basicConfig(
 )
 logger = logging.getLogger("BronzeToSilver")
 
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+load_dotenv(PROJECT_ROOT / ".env")
 
-MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://localhost:9000").replace("http://", "").replace("https://", "")
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
-MINIO_BUCKET_SILVER = os.getenv("MINIO_BUCKET_SILVER", "lakehouse-silver")
+from config.storage import (
+    ensure_bucket_exists,
+    get_bytes,
+    get_s3_client,
+    get_s3_config,
+    list_keys,
+    upload_file,
+)
 
-def process_bronze_to_silver(input_json_path: str, output_parquet_dir: str = "data/silver_traffic_parquet"):
-    logger.info(f"Reading raw Bronze data from {input_json_path}...")
-    with open(input_json_path, "r", encoding="utf-8") as f:
-        raw_data = json.load(f)
+
+def read_latest_minio_flow_batch():
+    s3_cfg = get_s3_config()
+    bucket_bronze = s3_cfg["bucket_bronze"]
+    client = get_s3_client(s3_cfg)
+    object_pattern = re.compile(r"traffic_raw_(\d{8}_\d{6})\.json$")
+    utc_today = datetime.now(timezone.utc).date()
+    matching_objects = []
+    for day_offset in (1, 0):
+        batch_date = utc_today - timedelta(days=day_offset)
+        prefix = f"tomtom/flow/{batch_date:%Y/%m/%d}/"
+        matching_objects.extend(
+            (match.group(1), key)
+            for key in list_keys(client, bucket_bronze, prefix=prefix)
+            if (match := object_pattern.search(key))
+        )
+    if not matching_objects:
+        raise FileNotFoundError(
+            f"No Flow Bronze batches found for {utc_today} or the previous day "
+            f"in {bucket_bronze}."
+        )
+
+    batch_id, object_name = max(matching_objects)
+    raw_data = json.loads(get_bytes(client, bucket_bronze, object_name).decode("utf-8"))
+    logger.info("Reading latest Flow Bronze batch %s from %s", batch_id, object_name)
+    return raw_data
+
+
+read_latest_s3_flow_batch = read_latest_minio_flow_batch
+
+
+def process_bronze_to_silver(
+    input_json_path: str | None = None,
+    output_parquet_dir: str = "data/silver_traffic_parquet",
+    input_data: list[dict] | None = None,
+) -> None:
+    if input_data is None:
+        if input_json_path is None:
+            raise ValueError("Provide either input_json_path or input_data.")
+        logger.info(f"Reading raw Bronze data from {input_json_path}...")
+        with open(input_json_path, "r", encoding="utf-8") as f:
+            raw_data = json.load(f)
+    else:
+        raw_data = input_data
 
     cleaned_rows = []
     for item in raw_data:
@@ -133,31 +181,71 @@ def process_bronze_to_silver(input_json_path: str, output_parquet_dir: str = "da
     upload_silver_to_minio(output_parquet_dir)
 
 def upload_silver_to_minio(parquet_dir: str):
+    s3_cfg = get_s3_config()
+    bucket_silver = s3_cfg["bucket_silver"]
+
     try:
-        client = Minio(
-            MINIO_ENDPOINT,
-            access_key=MINIO_ACCESS_KEY,
-            secret_key=MINIO_SECRET_KEY,
-            secure=False
-        )
-        if not client.bucket_exists(MINIO_BUCKET_SILVER):
-            client.make_bucket(MINIO_BUCKET_SILVER)
+        client = get_s3_client(s3_cfg)
+        ensure_bucket_exists(client, bucket_silver)
 
         uploaded_count = 0
-        for root, dirs, files in os.walk(parquet_dir):
+        for root, _, files in os.walk(parquet_dir):
             for file in files:
                 if file.endswith(".parquet"):
                     local_path = os.path.join(root, file)
                     rel_path = os.path.relpath(local_path, parquet_dir).replace("\\", "/")
                     s3_path = f"traffic_flow/{rel_path}"
-                    client.fput_object(MINIO_BUCKET_SILVER, s3_path, local_path)
+                    upload_file(client, bucket_silver, s3_path, local_path)
                     uploaded_count += 1
 
-        logger.info(f"Uploaded {uploaded_count} Parquet files to MinIO: s3://{MINIO_BUCKET_SILVER}/traffic_flow/")
+        logger.info(f"Uploaded {uploaded_count} Parquet files to S3: s3://{bucket_silver}/traffic_flow/")
     except Exception as e:
-        logger.error(f"Failed to upload Silver Parquet to MinIO: {e}")
+        logger.error(f"Failed to upload Silver Parquet to S3: {e}")
+        if os.getenv("STRICT_OBJECT_STORAGE", "false").lower() == "true":
+            raise
+
+
+upload_silver_to_s3 = upload_silver_to_minio
 
 if __name__ == "__main__":
-    bronze_path = sys.argv[1] if len(sys.argv) > 1 else "collector/sample_batch.json"
-    silver_path = sys.argv[2] if len(sys.argv) > 2 else "data/silver_traffic_parquet"
-    process_bronze_to_silver(bronze_path, silver_path)
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Transform TomTom Flow Bronze data to Silver")
+    parser.add_argument("input_json_path", nargs="?", help="Local Bronze JSON input path")
+    parser.add_argument(
+        "output_parquet_dir",
+        nargs="?",
+        help="Output directory for Silver Parquet",
+    )
+    parser.add_argument(
+        "--output",
+        "--output-dir",
+        dest="output_option",
+        default=None,
+        help="Output directory for Silver Parquet",
+    )
+    parser.add_argument(
+        "--latest-minio-batch",
+        "--latest-s3-batch",
+        dest="latest_s3_batch",
+        action="store_true",
+        help="Read the latest Flow batch from today or the previous UTC day in S3 Bronze",
+    )
+    args = parser.parse_args()
+    output_parquet_dir = (
+        args.output_option
+        or args.output_parquet_dir
+        or "data/silver_traffic_parquet"
+    )
+
+    if args.latest_s3_batch:
+        if args.input_json_path:
+            parser.error("input_json_path cannot be used with --latest-minio-batch/--latest-s3-batch")
+        bronze_data = read_latest_minio_flow_batch()
+        process_bronze_to_silver(
+            output_parquet_dir=output_parquet_dir,
+            input_data=bronze_data,
+        )
+    else:
+        input_path = args.input_json_path or "collector/sample_batch.json"
+        process_bronze_to_silver(input_path, output_parquet_dir)
