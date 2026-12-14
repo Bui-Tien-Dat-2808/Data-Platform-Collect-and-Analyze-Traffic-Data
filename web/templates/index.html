@@ -189,7 +189,7 @@
     .button-secondary[aria-pressed="true"] { border-color: #93b4f5; background: #eff6ff; color: #1e40af; }
 
     .dashboard {
-      width: min(1800px, 100%);
+      width: min(1920px, 100%);
       margin: 0 auto;
       padding: 24px clamp(16px, 3vw, 40px) 36px;
     }
@@ -269,7 +269,7 @@
 
     .content-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1.9fr) minmax(330px, .85fr);
+      grid-template-columns: minmax(0, 2.15fr) minmax(310px, .85fr);
       align-items: stretch;
       gap: 16px;
     }
@@ -283,7 +283,7 @@
       box-shadow: var(--shadow);
     }
 
-    .map-panel { display: flex; min-height: 590px; flex-direction: column; }
+    .map-panel { display: flex; min-height: 640px; flex-direction: column; }
     .panel-heading {
       display: flex;
       min-height: 68px;
@@ -299,7 +299,7 @@
     .map-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
     .map-wrap { position: relative; min-height: 0; flex: 1; background: #eaf0f5; }
-    #map { width: 100%; height: 100%; min-height: 520px; }
+    #map { width: 100%; height: 100%; min-height: 570px; }
     .map-floating-action {
       position: absolute;
       z-index: 750;
@@ -338,29 +338,28 @@
     }
     .map-load-error strong { font-size: 15px; }
     .map-load-error span { color: var(--muted); font-size: 12px; }
-    .map-legend {
-      position: absolute;
-      z-index: 700;
-      right: 14px;
-      bottom: 14px;
-      width: min(260px, calc(100% - 28px));
-      padding: 12px 14px;
-      border: 1px solid rgb(226 232 240 / 90%);
-      border-radius: 12px;
-      background: rgb(255 255 255 / 96%);
-      box-shadow: 0 6px 20px rgb(15 23 42 / 13%);
+    .legend-panel-body {
+      display: flex;
+      min-height: 0;
+      flex: 1;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+      padding: 10px 12px;
+      overflow-y: auto;
       font-size: 11px;
+      line-height: 1.3;
     }
 
-    .legend-title { margin: 0 0 8px; font-size: 11px; font-weight: 750; letter-spacing: .045em; }
-    .legend-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: #475569; }
-    .legend-line { width: 18px; height: 4px; flex: 0 0 auto; border-radius: 99px; }
+    .legend-row { display: flex; align-items: center; gap: 7px; color: #475569; }
+    .legend-row span:last-child { min-width: 0; }
+    .legend-line { width: 16px; height: 4px; flex: 0 0 auto; border-radius: 99px; }
     .legend-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; }
-    .legend-gradient { height: 7px; flex: 1; border-radius: 99px; background: linear-gradient(90deg, #10ac84, #ffc312, #f97316, #880000); }
+    .legend-gradient { width: 34px; height: 6px; flex: 0 0 auto; border-radius: 99px; background: linear-gradient(90deg, #10ac84, #ffc312, #f97316, #880000); }
 
-    .sidebar { display: grid; min-height: 590px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, .95fr) minmax(0, 1.05fr); gap: 16px; }
-    .chart-stack { display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(190px, 1.2fr) minmax(130px, .8fr); gap: 12px; }
-    .chart-panel, .chart-insight, .incident-panel { display: flex; min-height: 0; flex-direction: column; }
+    .sidebar { display: grid; min-height: 640px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, .95fr) minmax(0, 1.05fr); gap: 16px; }
+    .chart-stack { display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(190px, 1fr) auto; gap: 12px; }
+    .chart-panel, .map-legend-panel, .incident-panel { display: flex; min-height: 0; flex-direction: column; }
     .chart-body { display: flex; min-height: 0; flex: 1; align-items: center; justify-content: center; padding: 10px; }
     .chart-canvas-wrap { position: relative; width: min(100%, 180px); min-width: 0; height: auto; min-height: 0; max-height: 180px; aspect-ratio: 1; }
     #incidentChart { width: 100%; height: 100%; }
@@ -369,13 +368,8 @@
     .chart-center { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); font-size: 11px; line-height: 1.3; pointer-events: none; }
     .chart-center strong { color: var(--ink); font-size: 24px; font-variant-numeric: tabular-nums; }
     .chart-center[hidden] { display: none; }
-    .chart-insight .panel-heading { min-height: 46px; }
-    .chart-insight .panel-heading h3 { font-size: 13px; }
-    .chart-insight-body { display: flex; min-height: 0; flex: 1; flex-direction: column; justify-content: center; gap: 9px; padding: 10px 14px; }
-    .chart-insight-type { overflow-wrap: anywhere; color: #1e293b; font-size: 14px; line-height: 1.3; }
-    .chart-insight-stats { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-    .chart-share-track { height: 7px; overflow: hidden; border-radius: 999px; background: #e2e8f0; }
-    .chart-share-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--brand); transition: width 320ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 220ms ease; }
+    .map-legend-panel .panel-heading { min-height: 44px; }
+    .map-legend-panel .panel-heading h3 { font-size: 13px; }
 
     .incident-tools { padding: 12px 16px 0; }
     .search-label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; font-weight: 650; }
@@ -559,7 +553,7 @@
     }
 
     @media (max-width: 1100px) {
-      .content-grid { grid-template-columns: minmax(0, 1.45fr) minmax(310px, .9fr); }
+      .content-grid { grid-template-columns: minmax(0, 1.65fr) minmax(290px, .85fr); }
       .sidebar { grid-template-rows: minmax(340px, .95fr) minmax(320px, 1.05fr); }
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
@@ -568,8 +562,8 @@
       .topbar { align-items: flex-start; flex-direction: column; gap: 12px; }
       .topbar-controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
       .content-grid { grid-template-columns: minmax(0, 1fr); }
-      .map-panel { min-height: 540px; }
-      #map { min-height: 470px; }
+      .map-panel { min-height: 560px; }
+      #map { min-height: 490px; }
       .sidebar { min-height: 700px; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); grid-template-rows: minmax(400px, auto); }
     }
 
@@ -589,19 +583,17 @@
       .kpi-value { font-size: 22px; }
       .kpi-icon { width: 34px; height: 34px; }
       .kpi-icon svg { width: 17px; height: 17px; }
-      .map-panel { min-height: 500px; }
+      .map-panel { min-height: 540px; }
       .panel-heading { align-items: flex-start; flex-direction: column; padding: 12px 14px; }
       .map-heading-copy { width: 100%; align-items: flex-start; flex-direction: column; gap: 8px; }
       .map-heading-title { flex-wrap: wrap; }
       .map-hotspot { max-width: 100%; padding-left: 0; border-left: 0; }
       .map-actions { width: 100%; justify-content: flex-end; }
       .map-actions .button { min-height: 42px; }
-      #map { min-height: 410px; }
+      #map { min-height: 460px; }
       .map-floating-action { top: 8px; right: 8px; min-height: 38px; padding: 0 10px; font-size: 12px; }
-      .map-legend { right: 8px; bottom: 8px; width: 212px; padding: 9px 10px; }
-      .legend-row { margin-top: 4px; }
-      .sidebar { min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(340px, auto) minmax(390px, auto); gap: 12px; }
-      .chart-stack { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 8px; }
+      .sidebar { min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(390px, auto); gap: 12px; }
+      .chart-stack { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; gap: 10px; }
       .incident-panel { min-height: 390px; }
     }
 
@@ -613,51 +605,51 @@
       }
 
       .topbar {
-        height: 64px;
-        min-height: 64px;
+        height: 58px;
+        min-height: 58px;
         gap: 12px;
-        padding: 8px 24px;
+        padding: 6px 18px;
       }
 
-      .brand-mark { width: 40px; height: 40px; }
+      .brand-mark { width: 38px; height: 38px; }
       .brand-copy h1 { font-size: 15px; }
       .topbar-controls { gap: 8px; }
-      .city-select { min-width: 160px; min-height: 40px; }
-      .status-pill { min-height: 36px; padding: 0 10px; }
-      .button { min-height: 40px; padding: 0 12px; }
+      .city-select { min-width: 150px; min-height: 38px; }
+      .status-pill { min-height: 34px; padding: 0 10px; }
+      .button { min-height: 38px; padding: 0 12px; }
 
       .dashboard {
         display: flex;
-        height: calc(100vh - 64px);
+        height: calc(100vh - 58px);
         flex-direction: column;
         overflow: hidden;
-        padding: 12px 24px 14px;
+        padding: 10px 18px 12px;
       }
 
-      .page-intro { min-height: 40px; gap: 12px; margin-bottom: 10px; }
-      .page-intro h2 { font-size: 23px; }
-      .page-intro p { margin-top: 3px; font-size: 12px; }
+      .page-intro { min-height: 32px; gap: 10px; margin-bottom: 8px; }
+      .page-intro h2 { font-size: 20px; }
+      .page-intro p { margin-top: 2px; font-size: 11.5px; }
 
       .kpi-grid {
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 10px;
-        margin-bottom: 12px;
+        gap: 8px;
+        margin-bottom: 10px;
       }
 
-      .kpi-card { min-height: 72px; padding: 10px 14px; border-radius: 12px; }
-      .kpi-value { margin-top: 3px; font-size: 24px; }
-      .kpi-icon { width: 36px; height: 36px; border-radius: 10px; }
+      .kpi-card { min-height: 62px; padding: 8px 12px; border-radius: 12px; }
+      .kpi-value { margin-top: 2px; font-size: 22px; }
+      .kpi-icon { width: 34px; height: 34px; border-radius: 9px; }
 
       .content-grid {
         min-height: 0;
         flex: 1;
-        grid-template-columns: minmax(0, 1.65fr) minmax(290px, .9fr);
-        gap: 12px;
+        grid-template-columns: minmax(0, 1.95fr) minmax(280px, .85fr);
+        gap: 10px;
       }
 
       .map-panel, .sidebar { min-height: 0; }
-      .sidebar { grid-template-rows: minmax(330px, .95fr) minmax(0, 1.05fr); gap: 12px; }
-      .panel-heading { min-height: 52px; gap: 8px; padding: 8px 12px; }
+      .sidebar { grid-template-rows: minmax(290px, .92fr) minmax(0, 1.08fr); gap: 10px; }
+      .panel-heading { min-height: 44px; gap: 8px; padding: 6px 12px; }
       .panel-heading p { margin-top: 2px; font-size: 11px; }
       .map-actions .button { min-height: 36px; padding: 0 10px; font-size: 12px; }
       .map-heading-copy { gap: 8px; }
@@ -666,13 +658,9 @@
       .hotspot-value { max-width: none; font-size: 11.5px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
       #map { min-height: 0; }
 
-      .map-legend { right: 10px; bottom: 10px; width: 230px; padding: 8px 10px; font-size: 10px; }
-      .legend-title { margin-bottom: 5px; font-size: 10px; }
-      .legend-row { gap: 6px; margin-top: 4px; }
-
       .chart-body { padding: 6px 10px; }
-      .chart-canvas-wrap { width: min(100%, 170px); min-height: 0; max-height: 170px; }
-      .chart-center strong { font-size: 21px; }
+      .chart-canvas-wrap { width: min(100%, 155px); min-height: 0; max-height: 155px; }
+      .chart-center strong { font-size: 20px; }
 
       .incident-tools { padding: 8px 10px 0; }
       .search-label { margin-bottom: 3px; font-size: 11px; }
@@ -690,18 +678,22 @@
     }
 
     @media (min-width: 1280px) and (min-height: 680px) {
+      .content-grid {
+        grid-template-columns: minmax(0, 2.05fr) minmax(400px, .88fr);
+      }
+
       .sidebar {
-        grid-template-columns: minmax(150px, .72fr) minmax(0, 1.28fr);
+        grid-template-columns: minmax(168px, .76fr) minmax(0, 1.24fr);
         grid-template-rows: minmax(0, 1fr);
       }
 
-      .chart-stack { grid-template-rows: minmax(0, 1.2fr) minmax(120px, .8fr); }
-      .chart-panel .panel-heading { min-height: 56px; padding: 8px 10px; }
+      .chart-stack { grid-template-rows: minmax(170px, 1fr) auto; gap: 10px; }
+      .chart-panel .panel-heading { min-height: 48px; padding: 7px 10px; }
       .chart-panel .panel-heading p { font-size: 10px; }
-      .chart-canvas-wrap { width: min(100%, 160px); max-height: 160px; }
-      .chart-insight .panel-heading { min-height: 42px; padding: 7px 10px; }
-      .chart-insight .panel-heading h3 { font-size: 12px; }
-      .chart-insight-body { gap: 7px; padding: 9px 10px; }
+      .chart-canvas-wrap { width: min(100%, 148px); max-height: 148px; }
+      .map-legend-panel .panel-heading { min-height: 36px; padding: 6px 10px; }
+      .map-legend-panel .panel-heading h3 { font-size: 12px; }
+      .legend-panel-body { gap: 5px; padding: 8px 10px; font-size: 10.5px; }
     }
 
     @media (min-width: 1024px) and (min-height: 680px) and (pointer: coarse) {
@@ -736,9 +728,9 @@
       <div class="select-wrap">
         <label class="sr-only" for="citySelect">Chọn thành phố</label>
         <select id="citySelect" class="city-select" name="city" autocomplete="off">
-          <option value="HAN">Hà Nội (HAN)</option>
-          <option value="SGN">TP. Hồ Chí Minh (SGN)</option>
-          <option value="DAD">Đà Nẵng (DAD)</option>
+          <option value="HAN">Hà Nội</option>
+          <option value="SGN">TP. Hồ Chí Minh</option>
+          <option value="DAD">Đà Nẵng</option>
         </select>
       </div>
       <div id="dataStatus" class="status-pill" data-state="loading" role="status" aria-live="polite" aria-atomic="true">
@@ -824,16 +816,6 @@
             <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"></path><path d="M20 12H9"></path><path d="M5 5v14"></path></svg>
             <span>Hiện tất cả điểm tắc</span>
           </button>
-          <div class="map-legend" aria-label="Chú giải bản đồ">
-            <p class="legend-title">Mức độ ùn tắc</p>
-            <div class="legend-row"><span class="legend-gradient" aria-hidden="true"></span><span>Thông thoáng → Tắc nghẽn</span></div>
-            <div class="legend-row"><span class="legend-line" style="background:#880000" aria-hidden="true"></span><span>Tắc nghiêm trọng (trễ ≥ 15 phút)</span></div>
-            <div class="legend-row"><span class="legend-line" style="background:#ea2027" aria-hidden="true"></span><span>Ùn tắc (trễ ≥ 5 phút)</span></div>
-            <div class="legend-row"><span class="legend-line" style="background:#f97316" aria-hidden="true"></span><span>Chậm (trễ 2–5 phút)</span></div>
-            <div class="legend-row"><span class="legend-line" style="background:#10ac84" aria-hidden="true"></span><span>Thông thoáng (trễ &lt; 2 phút)</span></div>
-            <div class="legend-row"><span class="legend-dot" style="background:#30336b" aria-hidden="true"></span><span>Đóng đường / thi công</span></div>
-            <div class="legend-row"><span class="legend-dot" style="background:#7434a4" aria-hidden="true"></span><span>Tai nạn giao thông</span></div>
-          </div>
         </div>
       </section>
 
@@ -858,17 +840,18 @@
             </div>
           </section>
 
-          <section class="panel chart-insight" aria-labelledby="chartInsightHeading">
+          <section class="panel map-legend-panel" aria-labelledby="legendHeading">
             <div class="panel-heading">
-              <h3 id="chartInsightHeading">Loại sự cố nổi bật</h3>
+              <h3 id="legendHeading">Mức độ ùn tắc</h3>
             </div>
-            <div class="chart-insight-body">
-              <strong id="chartTopType" class="chart-insight-type">Đang tải dữ liệu…</strong>
-              <div class="chart-insight-stats">
-                <span id="chartTopCount">— sự cố</span>
-                <span id="chartTopShare">—%</span>
-              </div>
-              <div class="chart-share-track" aria-hidden="true"><span id="chartTopBar"></span></div>
+            <div class="legend-panel-body" aria-label="Chú giải bản đồ">
+              <div class="legend-row"><span class="legend-gradient" aria-hidden="true"></span><span>Thông thoáng → Tắc nghẽn</span></div>
+              <div class="legend-row"><span class="legend-line" style="background:#880000" aria-hidden="true"></span><span>Tắc nghiêm trọng (trễ ≥ 15 phút)</span></div>
+              <div class="legend-row"><span class="legend-line" style="background:#ea2027" aria-hidden="true"></span><span>Ùn tắc (trễ ≥ 5 phút)</span></div>
+              <div class="legend-row"><span class="legend-line" style="background:#f97316" aria-hidden="true"></span><span>Chậm (trễ 2–5 phút)</span></div>
+              <div class="legend-row"><span class="legend-line" style="background:#10ac84" aria-hidden="true"></span><span>Thông thoáng (trễ &lt; 2 phút)</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:#30336b" aria-hidden="true"></span><span>Đóng đường / thi công</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:#7434a4" aria-hidden="true"></span><span>Tai nạn giao thông</span></div>
             </div>
           </section>
         </div>
@@ -902,6 +885,6 @@
   </main>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script type="module" src="/static/app.js?v=7.8"></script>
+  <script type="module" src="/static/app.js?v=7.9"></script>
 </body>
 </html>

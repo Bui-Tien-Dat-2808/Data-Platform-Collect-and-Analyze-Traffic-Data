@@ -14,16 +14,15 @@ Features:
 - Track actual inserted records
 """
 
-import os
 import argparse
 import logging
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
-import psycopg2
 from psycopg2.extras import execute_values
 from dotenv import load_dotenv
 
@@ -33,16 +32,14 @@ from dotenv import load_dotenv
 # --------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 load_dotenv(PROJECT_ROOT / ".env")
 
-SILVER_DIR = PROJECT_ROOT / "data" / "silver_incidents"
+from config.db_config import connect_postgres
 
-DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
-DB_PORT = os.getenv("POSTGRES_PORT", "5433")
-DB_NAME = os.getenv("POSTGRES_DB", "traffic_dw")
-DB_USER = os.getenv("POSTGRES_USER", "postgres")
-DB_PASSWORD = os.getenv("POSTGRES_PASSWORD")
+SILVER_DIR = PROJECT_ROOT / "data" / "silver_incidents"
 
 TABLE_NAME = "stg_traffic_incidents"
 
@@ -360,13 +357,7 @@ def load_to_postgres(df: pd.DataFrame):
 
     try:
 
-        connection = psycopg2.connect(
-            host=DB_HOST,
-            port=DB_PORT,
-            dbname=DB_NAME,
-            user=DB_USER,
-            password=DB_PASSWORD
-        )
+        connection = connect_postgres()
 
         with connection:
 

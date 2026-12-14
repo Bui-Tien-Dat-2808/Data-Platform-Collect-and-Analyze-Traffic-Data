@@ -6,14 +6,18 @@ Acts as the single source of truth feeding dbt dim_city and the web API.
 import json
 import logging
 import math
-import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
-import psycopg2
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config.db_config import connect_postgres
+
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "cities_config.json"
 MAX_TOMTOM_BBOX_KM2 = 10000.0
 
@@ -98,13 +102,7 @@ def sync_cities_to_postgres(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
     """Upsert cities_config.json entries into PostgreSQL table stg_cities."""
     cities = load_and_validate_cities(config_path)
 
-    conn = psycopg2.connect(
-        host=os.getenv("POSTGRES_HOST", "localhost"),
-        port=int(os.getenv("POSTGRES_PORT", "5433")),
-        dbname=os.getenv("POSTGRES_DB", "traffic_dw"),
-        user=os.getenv("POSTGRES_USER", "postgres"),
-        password=os.getenv("POSTGRES_PASSWORD", ""),
-    )
+    conn = connect_postgres()
     try:
         with conn.cursor() as cur:
             cur.execute("""

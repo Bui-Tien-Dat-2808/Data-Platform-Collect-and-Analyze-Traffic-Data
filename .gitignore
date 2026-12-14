@@ -2,6 +2,7 @@
 # 1. SECURITY & ENVIRONMENT VARIABLES
 # ==========================================
 .env
+docker/.env
 *.env
 !.env.example
 
@@ -39,12 +40,14 @@ dbt/logs/
 target/
 dbt_packages/
 logs/
+airflow/logs/
 
 # ==========================================
 # 5. DOCKER & HẠ TẦNG DATA
 # ==========================================
 postgres_data/
 minio_data/
+rustfs_data/
 kafka_data/
 
 # ==========================================

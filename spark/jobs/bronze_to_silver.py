@@ -20,11 +20,9 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from minio import Minio
 from dotenv import load_dotenv
 
 logging.basicConfig(
@@ -38,33 +36,20 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 load_dotenv(PROJECT_ROOT / ".env")
 
-MINIO_ENDPOINT_RAW = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
-if "://" in MINIO_ENDPOINT_RAW:
-    MINIO_URL = urlparse(MINIO_ENDPOINT_RAW)
-    MINIO_ENDPOINT = MINIO_URL.netloc
-    MINIO_SECURE = MINIO_URL.scheme == "https"
-else:
-    MINIO_ENDPOINT = MINIO_ENDPOINT_RAW
-    MINIO_SECURE = False
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
-MINIO_BUCKET_BRONZE = os.getenv("MINIO_BUCKET_BRONZE", "lakehouse-bronze")
-MINIO_BUCKET_SILVER = os.getenv("MINIO_BUCKET_SILVER", "lakehouse-silver")
-
-
-def get_minio_client():
-    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
-        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
-    return Minio(
-        MINIO_ENDPOINT,
-        access_key=MINIO_ACCESS_KEY,
-        secret_key=MINIO_SECRET_KEY,
-        secure=MINIO_SECURE,
-    )
+from config.storage import (
+    ensure_bucket_exists,
+    get_bytes,
+    get_s3_client,
+    get_s3_config,
+    list_keys,
+    upload_file,
+)
 
 
 def read_latest_minio_flow_batch():
-    client = get_minio_client()
+    s3_cfg = get_s3_config()
+    bucket_bronze = s3_cfg["bucket_bronze"]
+    client = get_s3_client(s3_cfg)
     object_pattern = re.compile(r"traffic_raw_(\d{8}_\d{6})\.json$")
     utc_today = datetime.now(timezone.utc).date()
     matching_objects = []
@@ -72,29 +57,23 @@ def read_latest_minio_flow_batch():
         batch_date = utc_today - timedelta(days=day_offset)
         prefix = f"tomtom/flow/{batch_date:%Y/%m/%d}/"
         matching_objects.extend(
-            (match.group(1), item.object_name)
-            for item in client.list_objects(
-                MINIO_BUCKET_BRONZE,
-                prefix=prefix,
-                recursive=True,
-            )
-            if (match := object_pattern.search(item.object_name))
+            (match.group(1), key)
+            for key in list_keys(client, bucket_bronze, prefix=prefix)
+            if (match := object_pattern.search(key))
         )
     if not matching_objects:
         raise FileNotFoundError(
             f"No Flow Bronze batches found for {utc_today} or the previous day "
-            f"in {MINIO_BUCKET_BRONZE}."
+            f"in {bucket_bronze}."
         )
 
     batch_id, object_name = max(matching_objects)
-    response = client.get_object(MINIO_BUCKET_BRONZE, object_name)
-    try:
-        raw_data = json.loads(response.read().decode("utf-8"))
-    finally:
-        response.close()
-        response.release_conn()
+    raw_data = json.loads(get_bytes(client, bucket_bronze, object_name).decode("utf-8"))
     logger.info("Reading latest Flow Bronze batch %s from %s", batch_id, object_name)
     return raw_data
+
+
+read_latest_s3_flow_batch = read_latest_minio_flow_batch
 
 
 def process_bronze_to_silver(
@@ -202,13 +181,12 @@ def process_bronze_to_silver(
     upload_silver_to_minio(output_parquet_dir)
 
 def upload_silver_to_minio(parquet_dir: str):
-    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
-        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
+    s3_cfg = get_s3_config()
+    bucket_silver = s3_cfg["bucket_silver"]
 
     try:
-        client = get_minio_client()
-        if not client.bucket_exists(MINIO_BUCKET_SILVER):
-            client.make_bucket(MINIO_BUCKET_SILVER)
+        client = get_s3_client(s3_cfg)
+        ensure_bucket_exists(client, bucket_silver)
 
         uploaded_count = 0
         for root, _, files in os.walk(parquet_dir):
@@ -217,14 +195,17 @@ def upload_silver_to_minio(parquet_dir: str):
                     local_path = os.path.join(root, file)
                     rel_path = os.path.relpath(local_path, parquet_dir).replace("\\", "/")
                     s3_path = f"traffic_flow/{rel_path}"
-                    client.fput_object(MINIO_BUCKET_SILVER, s3_path, local_path)
+                    upload_file(client, bucket_silver, s3_path, local_path)
                     uploaded_count += 1
 
-        logger.info(f"Uploaded {uploaded_count} Parquet files to MinIO: s3://{MINIO_BUCKET_SILVER}/traffic_flow/")
+        logger.info(f"Uploaded {uploaded_count} Parquet files to S3: s3://{bucket_silver}/traffic_flow/")
     except Exception as e:
-        logger.error(f"Failed to upload Silver Parquet to MinIO: {e}")
+        logger.error(f"Failed to upload Silver Parquet to S3: {e}")
         if os.getenv("STRICT_OBJECT_STORAGE", "false").lower() == "true":
             raise
+
+
+upload_silver_to_s3 = upload_silver_to_minio
 
 if __name__ == "__main__":
     import argparse
@@ -238,14 +219,17 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--output",
+        "--output-dir",
         dest="output_option",
         default=None,
         help="Output directory for Silver Parquet",
     )
     parser.add_argument(
         "--latest-minio-batch",
+        "--latest-s3-batch",
+        dest="latest_s3_batch",
         action="store_true",
-        help="Read the latest Flow batch from today or the previous UTC day in MinIO Bronze",
+        help="Read the latest Flow batch from today or the previous UTC day in S3 Bronze",
     )
     args = parser.parse_args()
     output_parquet_dir = (
@@ -254,9 +238,9 @@ if __name__ == "__main__":
         or "data/silver_traffic_parquet"
     )
 
-    if args.latest_minio_batch:
+    if args.latest_s3_batch:
         if args.input_json_path:
-            parser.error("input_json_path cannot be used with --latest-minio-batch")
+            parser.error("input_json_path cannot be used with --latest-minio-batch/--latest-s3-batch")
         bronze_data = read_latest_minio_flow_batch()
         process_bronze_to_silver(
             output_parquet_dir=output_parquet_dir,

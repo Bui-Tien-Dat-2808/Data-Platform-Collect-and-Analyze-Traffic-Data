@@ -9,7 +9,6 @@ from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
-from minio import Minio
 
 
 # =====================================================
@@ -22,18 +21,14 @@ if str(PROJECT_ROOT) not in sys.path:
 
 load_dotenv(PROJECT_ROOT / ".env")
 
-TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
-
-MINIO_ENDPOINT = os.getenv(
-    "MINIO_ENDPOINT", "http://localhost:9000"
-).replace("http://", "").replace("https://", "")
-
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
-
-MINIO_BUCKET_BRONZE = os.getenv(
-    "MINIO_BUCKET_BRONZE", "lakehouse-bronze"
+from config.storage import (
+    ensure_bucket_exists,
+    get_s3_client,
+    get_s3_config,
+    upload_file,
 )
+
+TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
 
 API_URL = (
     "https://api.tomtom.com/traffic/services/5/incidentDetails"
@@ -268,22 +263,14 @@ def save_local_json(data, output_path=SAMPLE_OUTPUT_PATH):
 
 
 # =====================================================
-# 7. UPLOAD TO MINIO BRONZE
+# 7. UPLOAD TO S3 BRONZE
 # =====================================================
 
-def upload_to_minio_bronze(file_path, batch_timestamp):
-    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
-        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
-
-    client = Minio(
-        MINIO_ENDPOINT,
-        access_key=MINIO_ACCESS_KEY,
-        secret_key=MINIO_SECRET_KEY,
-        secure=False
-    )
-
-    if not client.bucket_exists(MINIO_BUCKET_BRONZE):
-        client.make_bucket(MINIO_BUCKET_BRONZE)
+def upload_to_s3_bronze(file_path, batch_timestamp):
+    s3_cfg = get_s3_config()
+    bucket_bronze = s3_cfg["bucket_bronze"]
+    client = get_s3_client(s3_cfg)
+    ensure_bucket_exists(client, bucket_bronze)
 
     object_name = (
         f"tomtom/incidents/"
@@ -291,20 +278,24 @@ def upload_to_minio_bronze(file_path, batch_timestamp):
         f"incidents_{batch_timestamp.strftime('%Y%m%d_%H%M%S')}.json"
     )
 
-    client.fput_object(
-        MINIO_BUCKET_BRONZE,
+    upload_file(
+        client,
+        bucket_bronze,
         object_name,
-        str(file_path),
+        file_path,
         content_type="application/json"
     )
 
     logger.info(
-        "Đã upload MinIO: %s/%s",
-        MINIO_BUCKET_BRONZE,
+        "Đã upload S3 Bronze: %s/%s",
+        bucket_bronze,
         object_name
     )
 
     return object_name
+
+
+upload_to_minio_bronze = upload_to_s3_bronze
 
 
 # =====================================================

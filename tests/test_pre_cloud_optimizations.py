@@ -86,7 +86,7 @@ class PruneSnapshotsTests(unittest.TestCase):
         mock_conn = MagicMock()
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
 
-        with patch("spark.jobs.prune_old_snapshots.psycopg2.connect", return_value=mock_conn):
+        with patch("spark.jobs.prune_old_snapshots.connect_postgres", return_value=mock_conn):
             counts = prune_old_snapshots.prune_old_snapshots(retention_days=7, dry_run=True)
 
         self.assertEqual(
@@ -112,7 +112,7 @@ class PruneSnapshotsTests(unittest.TestCase):
         mock_conn = MagicMock()
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
 
-        with patch("spark.jobs.prune_old_snapshots.psycopg2.connect", return_value=mock_conn):
+        with patch("spark.jobs.prune_old_snapshots.connect_postgres", return_value=mock_conn):
             counts = prune_old_snapshots.prune_old_snapshots(retention_days=7, dry_run=False)
 
         self.assertEqual(counts["stg_traffic_incidents"], 50)

@@ -9,10 +9,8 @@ import re
 
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlparse
 
 import pandas as pd
-from minio import Minio
 from dotenv import load_dotenv
 
 
@@ -26,36 +24,13 @@ if str(PROJECT_ROOT) not in sys.path:
 
 load_dotenv(PROJECT_ROOT / ".env")
 
-MINIO_ENDPOINT_RAW = os.getenv(
-    "MINIO_ENDPOINT",
-    "http://localhost:9000"
-)
-
-# Hỗ trợ cả endpoint có và không có http:// hoặc https://
-if "://" in MINIO_ENDPOINT_RAW:
-    parsed_endpoint = urlparse(MINIO_ENDPOINT_RAW)
-    MINIO_ENDPOINT = parsed_endpoint.netloc
-    MINIO_SECURE = parsed_endpoint.scheme == "https"
-else:
-    MINIO_ENDPOINT = MINIO_ENDPOINT_RAW
-    MINIO_SECURE = False
-
-MINIO_ACCESS_KEY = os.getenv(
-    "MINIO_ACCESS_KEY"
-)
-
-MINIO_SECRET_KEY = os.getenv(
-    "MINIO_SECRET_KEY"
-)
-
-MINIO_BUCKET_BRONZE = os.getenv(
-    "MINIO_BUCKET_BRONZE",
-    "lakehouse-bronze"
-)
-
-MINIO_BUCKET_SILVER = os.getenv(
-    "MINIO_BUCKET_SILVER",
-    "lakehouse-silver"
+from config.storage import (
+    ensure_bucket_exists,
+    get_bytes,
+    get_s3_client,
+    get_s3_config,
+    list_keys,
+    upload_file,
 )
 
 LOCAL_INPUT = (
@@ -120,24 +95,9 @@ logger = logging.getLogger(__name__)
 
 
 # =====================================================
-# 4. MINIO CLIENT
+# 4. S3 OBJECT STORAGE READERS
 # =====================================================
 
-def get_minio_client():
-    if not MINIO_ACCESS_KEY or not MINIO_SECRET_KEY:
-        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
-
-    return Minio(
-        MINIO_ENDPOINT,
-        access_key=MINIO_ACCESS_KEY,
-        secret_key=MINIO_SECRET_KEY,
-        secure=MINIO_SECURE
-    )
-
-
-# =====================================================
-# 5. READ BRONZE JSON
-# =====================================================
 
 def read_local_json(input_path):
 
@@ -165,41 +125,34 @@ def read_local_json(input_path):
 
 
 def read_minio_json(object_name):
+    s3_cfg = get_s3_config()
+    bucket_bronze = s3_cfg["bucket_bronze"]
+    client = get_s3_client(s3_cfg)
 
-    client = get_minio_client()
-
-    response = client.get_object(
-        MINIO_BUCKET_BRONZE,
-        object_name
-    )
-
-    try:
-        raw_data = response.read()
-
-        data = json.loads(
-            raw_data.decode("utf-8")
-        )
-
-    finally:
-        response.close()
-        response.release_conn()
+    raw_data = get_bytes(client, bucket_bronze, object_name)
+    data = json.loads(raw_data.decode("utf-8"))
 
     if not isinstance(data, dict):
         raise ValueError(
-            "Cấu trúc Bronze trên MinIO không phải JSON object."
+            "Cấu trúc Bronze trên S3 không phải JSON object."
         )
 
     logger.info(
-        "Đã đọc Bronze từ MinIO: %s/%s",
-        MINIO_BUCKET_BRONZE,
+        "Đã đọc Bronze từ S3: %s/%s",
+        bucket_bronze,
         object_name
     )
 
     return data
 
 
+read_s3_json = read_minio_json
+
+
 def read_latest_minio_batch():
-    client = get_minio_client()
+    s3_cfg = get_s3_config()
+    bucket_bronze = s3_cfg["bucket_bronze"]
+    client = get_s3_client(s3_cfg)
     utc_today = datetime.now(timezone.utc).date()
     object_pattern = re.compile(r"incidents_([A-Z0-9]+)_(\d{8}_\d{6})\.json$")
     available_objects = {}
@@ -215,19 +168,15 @@ def read_latest_minio_batch():
         for day_offset in (1, 0):
             batch_date = utc_today - timedelta(days=day_offset)
             prefix = f"tomtom/incidents/city={city_id}/{batch_date:%Y/%m/%d}/"
-            for item in client.list_objects(
-                MINIO_BUCKET_BRONZE,
-                prefix=prefix,
-                recursive=True
-            ):
-                match = object_pattern.search(item.object_name)
+            for key in list_keys(client, bucket_bronze, prefix=prefix):
+                match = object_pattern.search(key)
                 if match and match.group(1) == city_id:
-                    available_objects.setdefault(match.group(2), {})[city_id] = item.object_name
+                    available_objects.setdefault(match.group(2), {})[city_id] = key
 
     if not available_objects:
         raise FileNotFoundError(
-            f"No MinIO incident batches found for {utc_today} or the previous day "
-            f"in {MINIO_BUCKET_BRONZE}."
+            f"No S3 incident batches found for {utc_today} or the previous day "
+            f"in {bucket_bronze}."
         )
 
     latest_batch = max(available_objects)
@@ -235,12 +184,12 @@ def read_latest_minio_batch():
     missing_cities = sorted(set(expected_city_ids) - set(selected_objects))
     if missing_cities:
         raise FileNotFoundError(
-            f"Latest MinIO incident batch {latest_batch} is missing cities: "
+            f"Latest S3 incident batch {latest_batch} is missing cities: "
             f"{', '.join(missing_cities)}"
         )
 
     logger.info(
-        "Reading latest MinIO incident batch %s for cities %s",
+        "Reading latest S3 incident batch %s for cities %s",
         latest_batch,
         ", ".join(expected_city_ids)
     )
@@ -248,6 +197,9 @@ def read_latest_minio_batch():
         city_id: read_minio_json(selected_objects[city_id])
         for city_id in expected_city_ids
     }
+
+
+read_latest_s3_batch = read_latest_minio_batch
 
 
 # =====================================================
@@ -549,7 +501,7 @@ def save_silver_parquet(
 
 
 # =====================================================
-# 9. UPLOAD SILVER TO MINIO
+# 9. UPLOAD SILVER TO S3
 # =====================================================
 
 def upload_silver_to_minio(
@@ -565,18 +517,10 @@ def upload_silver_to_minio(
 
         return
 
-    client = get_minio_client()
-
-    if not client.bucket_exists(MINIO_BUCKET_SILVER):
-
-        client.make_bucket(
-            MINIO_BUCKET_SILVER
-        )
-
-        logger.info(
-            "Đã tạo bucket: %s",
-            MINIO_BUCKET_SILVER
-        )
+    s3_cfg = get_s3_config()
+    bucket_silver = s3_cfg["bucket_silver"]
+    client = get_s3_client(s3_cfg)
+    ensure_bucket_exists(client, bucket_silver)
 
     output_dir = Path(output_dir)
 
@@ -600,10 +544,11 @@ def upload_silver_to_minio(
             + relative_path.as_posix()
         )
 
-        client.fput_object(
-            MINIO_BUCKET_SILVER,
+        upload_file(
+            client,
+            bucket_silver,
             object_name,
-            str(file_path),
+            file_path,
             content_type="application/octet-stream"
         )
 
@@ -611,7 +556,7 @@ def upload_silver_to_minio(
 
         logger.info(
             "Đã upload Silver: %s/%s",
-            MINIO_BUCKET_SILVER,
+            bucket_silver,
             object_name
         )
 
@@ -619,6 +564,9 @@ def upload_silver_to_minio(
         "Tổng số file Parquet đã upload: %s",
         uploaded_count
     )
+
+
+upload_silver_to_s3 = upload_silver_to_minio
 
 
 # =====================================================
@@ -730,14 +678,18 @@ if __name__ == "__main__":
 
     parser.add_argument(
         "--minio-object",
+        "--s3-object",
+        dest="minio_object",
         default=None,
-        help="Đọc trực tiếp JSON object từ MinIO Bronze"
+        help="Đọc trực tiếp JSON object từ S3 Bronze"
     )
 
     parser.add_argument(
         "--latest-minio-batch",
+        "--latest-s3-batch",
+        dest="latest_minio_batch",
         action="store_true",
-        help="Đọc batch incidents mới nhất hôm nay hoặc ngày UTC trước đó từ MinIO cho mọi thành phố"
+        help="Đọc batch incidents mới nhất hôm nay hoặc ngày UTC trước đó từ S3 cho mọi thành phố"
     )
 
     parser.add_argument(

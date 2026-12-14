@@ -147,7 +147,7 @@ async function loadCitiesConfig() {
       };
       const option = document.createElement('option');
       option.value = city.city_id;
-      option.textContent = `${city.city_name} (${city.city_id})`;
+      option.textContent = city.city_name;
       citySelect.appendChild(option);
     });
 
@@ -1085,10 +1085,6 @@ function updateChart(distribution) {
   const summary = document.getElementById('chartSummary');
   const chartCenter = document.getElementById('chartCenter');
   const chartCenterValue = document.getElementById('chartCenterValue');
-  const topType = document.getElementById('chartTopType');
-  const topCount = document.getElementById('chartTopCount');
-  const topShare = document.getElementById('chartTopShare');
-  const topBar = document.getElementById('chartTopBar');
   const values = Array.isArray(distribution)
     ? distribution.filter((entry) => Number(entry.incident_count) > 0)
     : [];
@@ -1109,10 +1105,6 @@ function updateChart(distribution) {
     kpiNumericState.chartCenterValue = 0;
     summary.textContent = 'Chưa ghi nhận sự cố trong lần cập nhật gần nhất.';
     chartCenterValue.textContent = '0';
-    topType.textContent = 'Chưa có sự cố';
-    topCount.textContent = '0 sự cố';
-    topShare.textContent = '0%';
-    topBar.style.width = '0%';
     canvas.setAttribute('aria-label', 'Chưa có dữ liệu phân loại sự cố');
     return;
   }
@@ -1123,15 +1115,8 @@ function updateChart(distribution) {
     chartColorByLabel[label] || fallbackChartColors[index % fallbackChartColors.length]
   );
   const total = counts.reduce((sum, count) => sum + count, 0);
-  const topIndex = counts.indexOf(Math.max(...counts));
-  const topRatio = total ? (counts[topIndex] / total) * 100 : 0;
   summary.textContent = 'Tỷ trọng theo loại sự cố';
   animateKpiNumber('chartCenterValue', total, 0, 420);
-  topType.textContent = labels[topIndex];
-  topCount.textContent = `${formatNumber(counts[topIndex], 0)} sự cố`;
-  topShare.textContent = `${formatNumber(topRatio, 1)}%`;
-  topBar.style.width = `${topRatio}%`;
-  topBar.style.backgroundColor = colors[topIndex];
   canvas.setAttribute('aria-label', `Biểu đồ phân loại ${formatNumber(total, 0)} sự cố: ${labels.map((label, index) => `${label} ${formatNumber(counts[index], 0)}`).join(', ')}`);
 
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;

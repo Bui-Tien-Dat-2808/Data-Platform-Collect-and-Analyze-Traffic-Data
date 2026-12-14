@@ -4,28 +4,30 @@ Serves as the bridge between Lakehouse Silver (Parquet) and Data Warehouse Gold 
 """
 
 import argparse
-import os
 import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 import pandas as pd
-import psycopg2
 from psycopg2.extras import execute_values
 from dotenv import load_dotenv
 
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-DB_HOST = os.getenv("POSTGRES_HOST", "127.0.0.1")
-DB_PORT = os.getenv("POSTGRES_PORT", "5433")
-DB_NAME = os.getenv("POSTGRES_DB", "traffic_dw")
-DB_USER = os.getenv("POSTGRES_USER", "postgres")
-DB_PASS = os.getenv("POSTGRES_PASSWORD")
-TEMP_SILVER_ROOT = Path("/tmp/traffic_flow_silver").resolve()
+load_dotenv(PROJECT_ROOT / ".env")
+
+from config.db_config import connect_postgres
+
+TEMP_SILVER_ROOT = (Path(tempfile.gettempdir()) / "traffic_flow_silver").resolve()
+LEGACY_TEMP_SILVER_ROOT = Path("/tmp/traffic_flow_silver").resolve()
 
 
 def cleanup_temp_batch(parquet_path: str):
     batch_path = Path(parquet_path).resolve()
-    if batch_path.parent != TEMP_SILVER_ROOT:
+    if batch_path.parent not in {TEMP_SILVER_ROOT, LEGACY_TEMP_SILVER_ROOT}:
         raise ValueError(
             f"Refusing to remove Parquet path outside {TEMP_SILVER_ROOT}: {batch_path}"
         )
@@ -45,13 +47,7 @@ def load_silver_to_postgres(
         print("No records found to load.")
         return
 
-    conn = psycopg2.connect(
-        host=DB_HOST,
-        port=DB_PORT,
-        dbname=DB_NAME,
-        user=DB_USER,
-        password=DB_PASS
-    )
+    conn = connect_postgres()
     try:
         with conn.cursor() as cur:
             cur.execute("""
@@ -104,7 +100,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "parquet_path",
         nargs="?",
-        default="data/silver_traffic_parquet",
+        default=None,
+        help="Parquet file or directory to load",
+    )
+    parser.add_argument(
+        "--parquet-path",
+        dest="parquet_path_option",
+        default=None,
         help="Parquet file or directory to load",
     )
     parser.add_argument(
@@ -113,5 +115,6 @@ if __name__ == "__main__":
         help="Remove a per-run batch directory under /tmp/traffic_flow_silver after a successful load",
     )
     args = parser.parse_args()
-    load_silver_to_postgres(args.parquet_path, cleanup_after_load=args.cleanup_after_load)
+    target_path = args.parquet_path_option or args.parquet_path or "data/silver_traffic_parquet"
+    load_silver_to_postgres(target_path, cleanup_after_load=args.cleanup_after_load)
 

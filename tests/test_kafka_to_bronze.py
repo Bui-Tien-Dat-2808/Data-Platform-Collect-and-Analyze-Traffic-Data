@@ -30,18 +30,18 @@ class FakeMessage:
         return self._offset
 
 
-class FakeMinio:
+class FakeS3Client:
     def __init__(self, fail_on_upload=False):
         self.objects = {}
         self.fail_on_upload = fail_on_upload
 
-    def bucket_exists(self, bucket):
-        return True
+    def head_bucket(self, Bucket):
+        return {}
 
-    def put_object(self, bucket, name, data, length, content_type):
+    def put_object(self, Bucket, Key, Body, ContentType=None):
         if self.fail_on_upload:
             raise RuntimeError("upload failed")
-        self.objects[name] = data.read()
+        self.objects[Key] = Body
 
 
 class FakeConsumer:
@@ -111,19 +111,22 @@ class KafkaToBronzeTests(unittest.TestCase):
             FakeMessage(envelope, offset)
             for offset, envelope in enumerate(envelopes)
         ])
-        minio = FakeMinio()
+        s3_client = FakeS3Client()
 
         with patch.dict(os.environ, {
             "KAFKA_BOOTSTRAP_SERVERS": "broker:9092",
             "KAFKA_TOPIC_TRAFFIC_RAW": "traffic.raw.tomtom",
-            "MINIO_BUCKET_BRONZE": "lakehouse-bronze",
+            "S3_BUCKET_BRONZE": "lakehouse-bronze",
+            "S3_ACCESS_KEY_ID": "test-key",
+            "S3_SECRET_ACCESS_KEY": "test-secret",
+            "STRICT_OBJECT_STORAGE": "true",
         }):
-            with patch.object(kafka_to_bronze, "get_minio_client", return_value=minio):
+            with patch.object(kafka_to_bronze, "get_s3_client", return_value=s3_client):
                 with patch.object(kafka_to_bronze, "Consumer", return_value=consumer):
                     objects = kafka_to_bronze.drain_topic(idle_timeout_seconds=0)
 
         self.assertEqual(len(objects), 4)
-        self.assertEqual(len(minio.objects), 4)
+        self.assertEqual(len(s3_client.objects), 4)
         self.assertEqual(consumer.committed_offsets[0].offset, 4)
         self.assertTrue(consumer.closed)
 
@@ -135,14 +138,17 @@ class KafkaToBronzeTests(unittest.TestCase):
             "payload": [],
         }
         consumer = FakeConsumer([FakeMessage(envelope, 0)])
-        minio = FakeMinio(fail_on_upload=True)
+        s3_client = FakeS3Client(fail_on_upload=True)
 
         with patch.dict(os.environ, {
             "KAFKA_BOOTSTRAP_SERVERS": "broker:9092",
             "KAFKA_TOPIC_TRAFFIC_RAW": "traffic.raw.tomtom",
-            "MINIO_BUCKET_BRONZE": "lakehouse-bronze",
+            "S3_BUCKET_BRONZE": "lakehouse-bronze",
+            "S3_ACCESS_KEY_ID": "test-key",
+            "S3_SECRET_ACCESS_KEY": "test-secret",
+            "STRICT_OBJECT_STORAGE": "true",
         }):
-            with patch.object(kafka_to_bronze, "get_minio_client", return_value=minio):
+            with patch.object(kafka_to_bronze, "get_s3_client", return_value=s3_client):
                 with patch.object(kafka_to_bronze, "Consumer", return_value=consumer):
                     with self.assertRaisesRegex(RuntimeError, "upload failed"):
                         kafka_to_bronze.drain_topic(idle_timeout_seconds=0)

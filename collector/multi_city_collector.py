@@ -24,8 +24,6 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 load_dotenv(PROJECT_ROOT / ".env")
 
-from collector.kafka_producer import publish_batch
-
 TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
 
 KAFKA_TOPIC_TRAFFIC_RAW = os.getenv("KAFKA_TOPIC_TRAFFIC_RAW", "traffic.raw.tomtom")
@@ -159,7 +157,17 @@ def save_json_atomic(path, payload, max_retries=3):
 # ----------------------------------------------------
 # 4. MAIN COLLECTOR EXECUTION
 # ----------------------------------------------------
-def run_multi_city_collector(config_path=CONFIG_PATH, include_all_tiers=False):
+def _is_direct_s3_enabled(direct_s3: bool | None = None) -> bool:
+    if direct_s3 is not None:
+        return bool(direct_s3)
+    return os.getenv("DIRECT_S3", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def run_multi_city_collector(
+    config_path=CONFIG_PATH,
+    include_all_tiers=False,
+    direct_s3: bool | None = None,
+):
     if not TOMTOM_API_KEY:
         raise ValueError("TOMTOM_API_KEY is not defined in environment variables or .env")
 
@@ -169,13 +177,34 @@ def run_multi_city_collector(config_path=CONFIG_PATH, include_all_tiers=False):
         if include_all_tiers
         else [city for city in all_cities if int(city.get("tier", 1)) == 1]
     )
+
+    use_direct_s3 = _is_direct_s3_enabled(direct_s3)
+    s3_client = None
+    bucket_bronze = None
+    publish_batch = None
+
+    if use_direct_s3:
+        from config.storage import (
+            ensure_bucket_exists,
+            get_s3_client,
+            get_s3_config,
+            put_bytes,
+        )
+        s3_cfg = get_s3_config()
+        bucket_bronze = s3_cfg["bucket_bronze"]
+        s3_client = get_s3_client(s3_cfg)
+        ensure_bucket_exists(s3_client, bucket_bronze)
+    else:
+        from collector.kafka_producer import publish_batch as kafka_publish_batch
+        publish_batch = kafka_publish_batch
+
     all_city_results = {}
     batch_timestamp = datetime.now(timezone.utc)
     ts_str = batch_timestamp.strftime("%Y%m%d_%H%M%S")
 
     logger.info(
         f"Starting Multi-City collection for {len(cities)} cities "
-        f"(include_all_tiers={include_all_tiers})..."
+        f"(include_all_tiers={include_all_tiers}, mode={'direct-s3' if use_direct_s3 else 'kafka'})..."
     )
 
     for city in cities:
@@ -207,18 +236,42 @@ def run_multi_city_collector(config_path=CONFIG_PATH, include_all_tiers=False):
         city_file = SAMPLE_OUTPUT_DIR / f"sample_incidents_{c_id.lower()}.json"
         save_json_atomic(city_file, city_payload)
 
-        publish_batch(
-            KAFKA_TOPIC_TRAFFIC_RAW,
-            f"incidents:{c_id}:{ts_str}",
-            {
-                "schema_version": 1,
-                "data_type": "traffic_incidents",
-                "batch_id": ts_str,
-                "city_id": c_id,
-                "payload": city_payload,
-            },
-        )
-        logger.info("Published %s incidents batch to Kafka topic %s", c_id, KAFKA_TOPIC_TRAFFIC_RAW)
+        if use_direct_s3:
+            object_key = (
+                f"tomtom/incidents/city={c_id}/"
+                f"{batch_timestamp.strftime('%Y/%m/%d')}/"
+                f"incidents_{c_id}_{ts_str}.json"
+            )
+            encoded = json.dumps(
+                city_payload, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+            put_bytes(
+                s3_client,
+                bucket_bronze,
+                object_key,
+                encoded,
+                content_type="application/json",
+            )
+            logger.info(
+                "Uploaded %s incidents batch directly to s3://%s/%s",
+                c_id,
+                bucket_bronze,
+                object_key,
+            )
+        else:
+            publish_batch(
+                KAFKA_TOPIC_TRAFFIC_RAW,
+                f"incidents:{c_id}:{ts_str}",
+                {
+                    "schema_version": 1,
+                    "data_type": "traffic_incidents",
+                    "batch_id": ts_str,
+                    "city_id": c_id,
+                    "payload": city_payload,
+                },
+            )
+            logger.info("Published %s incidents batch to Kafka topic %s", c_id, KAFKA_TOPIC_TRAFFIC_RAW)
+
         all_city_results[c_id] = city_payload
         time.sleep(0.5)
 
@@ -236,5 +289,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Collect both Tier 1 and Tier 2 cities instead of Tier 1 only",
     )
+    parser.add_argument(
+        "--direct-s3",
+        action="store_true",
+        default=None,
+        help="Upload Bronze JSON directly to S3 instead of Kafka",
+    )
     args = parser.parse_args()
-    run_multi_city_collector(include_all_tiers=args.all_tiers)
+    run_multi_city_collector(
+        include_all_tiers=args.all_tiers,
+        direct_s3=True if args.direct_s3 else None,
+    )

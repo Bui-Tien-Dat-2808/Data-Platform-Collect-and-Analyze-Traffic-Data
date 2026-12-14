@@ -21,22 +21,30 @@ services:
       retries: 10
 
   # ---------------------------------------------
-  # 2. MINIO (Object Storage - Bronze & Silver)
+  # 2. RUSTFS (S3-Compatible Object Storage - Bronze & Silver)
   # ---------------------------------------------
-  minio:
-    image: alpine/minio:latest-release
-    container_name: traffic_minio
-    user: "0:0"
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: traffic_rustfs
     restart: always
     environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?Set MINIO_ACCESS_KEY in .env}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?Set MINIO_SECRET_KEY in .env}
-    command: server /data --console-address ":9001"
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: "0.0.0.0:9000"
+      RUSTFS_CONSOLE_ADDRESS: "0.0.0.0:9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-${MINIO_ACCESS_KEY:?Set S3_ACCESS_KEY_ID or MINIO_ACCESS_KEY in .env}}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-${MINIO_SECRET_KEY:?Set S3_SECRET_ACCESS_KEY or MINIO_SECRET_KEY in .env}}
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
     volumes:
-      - minio_data:/data
+      - rustfs_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health/ready >/dev/null || curl -fsS http://localhost:9000/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   # ---------------------------------------------
   # 3. KAFKA (Stream Buffer - KRaft Mode, No Zookeeper)
@@ -111,7 +119,7 @@ services:
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
       AIRFLOW__WEBSERVER__SECRET_KEY: '${AIRFLOW_SECRET_KEY:?Set AIRFLOW_SECRET_KEY in .env}'
       AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}'
-      _PIP_ADDITIONAL_REQUIREMENTS: requests python-dotenv minio pandas pyarrow psycopg2-binary dbt-postgres
+      _PIP_ADDITIONAL_REQUIREMENTS: requests python-dotenv boto3 pandas pyarrow psycopg2-binary dbt-postgres
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -140,15 +148,20 @@ services:
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
       AIRFLOW__WEBSERVER__SECRET_KEY: '${AIRFLOW_SECRET_KEY:?Set AIRFLOW_SECRET_KEY in .env}'
       AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}'
-      _PIP_ADDITIONAL_REQUIREMENTS: requests python-dotenv minio pandas pyarrow psycopg2-binary dbt-postgres confluent-kafka
+      _PIP_ADDITIONAL_REQUIREMENTS: requests python-dotenv boto3 pandas pyarrow psycopg2-binary dbt-postgres confluent-kafka
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-traffic_dw}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?Set MINIO_ACCESS_KEY in .env}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?Set MINIO_SECRET_KEY in .env}
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-prefer}
+      S3_ENDPOINT_URL: ${S3_DOCKER_ENDPOINT_URL:-http://rustfs:9000}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-${MINIO_ACCESS_KEY:?Set S3_ACCESS_KEY_ID or MINIO_ACCESS_KEY in .env}}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-${MINIO_SECRET_KEY:?Set S3_SECRET_ACCESS_KEY or MINIO_SECRET_KEY in .env}}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET_BRONZE: ${S3_BUCKET_BRONZE:-lakehouse-bronze}
+      S3_BUCKET_SILVER: ${S3_BUCKET_SILVER:-lakehouse-silver}
+      S3_AUTO_CREATE_BUCKET: ${S3_AUTO_CREATE_BUCKET:-true}
       TOMTOM_API_KEY: ${TOMTOM_API_KEY:?Set TOMTOM_API_KEY in .env}
       STRICT_OBJECT_STORAGE: ${STRICT_OBJECT_STORAGE:-true}
       RETENTION_DAYS: ${RETENTION_DAYS:-7}
@@ -169,6 +182,8 @@ services:
         condition: service_completed_successfully
       kafka:
         condition: service_healthy
+      rustfs:
+        condition: service_healthy
     command: scheduler
 
   # ---------------------------------------------
@@ -181,11 +196,13 @@ services:
     container_name: traffic_web_app
     restart: always
     environment:
+      DATABASE_URL: ${DATABASE_URL:-}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-traffic_dw}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-prefer}
       CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
       MAP4D_API_KEY: ${MAP4D_API_KEY:-}
       MAP4D_SDK_VERSION: ${MAP4D_SDK_VERSION:-2.4}
@@ -202,5 +219,5 @@ services:
 
 volumes:
   postgres_data:
-  minio_data:
+  rustfs_data:
   kafka_data:

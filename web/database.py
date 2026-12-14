@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 from typing import List, Dict, Any, Optional
+from urllib.parse import parse_qs, urlparse
 import psycopg2
 from psycopg2 import pool
 from psycopg2.extras import RealDictCursor
@@ -16,16 +17,43 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
 DB_PORT = int(os.getenv("POSTGRES_PORT", "5433"))
 DB_NAME = os.getenv("POSTGRES_DB", "traffic_dw")
 DB_USER = os.getenv("POSTGRES_USER", "postgres")
 DB_PASS = os.getenv("POSTGRES_PASSWORD", "")
+DB_SSLMODE = os.getenv("POSTGRES_SSLMODE", "prefer").strip() or "prefer"
 
 logger = logging.getLogger("TrafficDB")
 
 db_pool: Optional[pool.ThreadedConnectionPool] = None
 _pool_lock = threading.Lock()
+
+
+def _get_pool_kwargs() -> Dict[str, Any]:
+    """Build psycopg2 connection pool keyword arguments supporting DATABASE_URL and POSTGRES_*."""
+    database_url = os.getenv("DATABASE_URL", DATABASE_URL).strip()
+    sslmode_env = os.getenv("POSTGRES_SSLMODE", "").strip()
+
+    if database_url:
+        kwargs: Dict[str, Any] = {"dsn": database_url, "connect_timeout": 10}
+        has_url_ssl = "sslmode" in parse_qs(urlparse(database_url).query)
+        if sslmode_env:
+            kwargs["sslmode"] = sslmode_env
+        elif not has_url_ssl:
+            kwargs["sslmode"] = DB_SSLMODE
+        return kwargs
+
+    return {
+        "host": DB_HOST,
+        "port": DB_PORT,
+        "dbname": DB_NAME,
+        "user": DB_USER,
+        "password": DB_PASS,
+        "sslmode": sslmode_env or DB_SSLMODE,
+        "connect_timeout": 10,
+    }
 
 
 def _init_db_pool() -> Optional[pool.ThreadedConnectionPool]:
@@ -38,11 +66,7 @@ def _init_db_pool() -> Optional[pool.ThreadedConnectionPool]:
             db_pool = pool.ThreadedConnectionPool(
                 minconn=2,
                 maxconn=10,
-                host=DB_HOST,
-                port=DB_PORT,
-                dbname=DB_NAME,
-                user=DB_USER,
-                password=DB_PASS,
+                **_get_pool_kwargs(),
             )
             logger.info("Database connection pool initialized successfully.")
         except Exception as e:

@@ -1,3 +1,4 @@
+import argparse
 import os
 import sys
 import json
@@ -11,8 +12,6 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-
-from collector.kafka_producer import publish_batch
 
 # Setup logging
 logging.basicConfig(
@@ -96,7 +95,7 @@ def save_json_atomic(path, payload, max_retries=3):
             time.sleep(1)
 
 
-def run_collector(config_path: str = "config/hanoi_corridors.json"):
+def run_collector(config_path: str = "config/hanoi_corridors.json", direct_s3: bool | None = None):
     """
     Main ingestion execution loop across all configured monitoring points.
     Appends audit metadata for data lineage & lakehouse ingestion.
@@ -104,8 +103,18 @@ def run_collector(config_path: str = "config/hanoi_corridors.json"):
     if not TOMTOM_API_KEY:
         raise ValueError("TOMTOM_API_KEY is not defined in environment variables or .env file.")
 
-    with open(config_path, "r", encoding="utf-8") as f:
+    cfg_file = Path(config_path)
+    if not cfg_file.exists():
+        cfg_file = PROJECT_ROOT / config_path
+
+    with open(cfg_file, "r", encoding="utf-8") as f:
         config = json.load(f)
+
+    use_direct_s3 = (
+        bool(direct_s3)
+        if direct_s3 is not None
+        else os.getenv("DIRECT_S3", "false").strip().lower() in {"1", "true", "yes", "on"}
+    )
 
     corridors = config.get("corridors", [])
     collected_records = []
@@ -153,24 +162,66 @@ def run_collector(config_path: str = "config/hanoi_corridors.json"):
     logger.info(f"Cycle completed. Collected {len(collected_records)} raw records.")
 
     # Save local copy
-    sample_file = Path("collector/sample_batch.json")
+    sample_file = PROJECT_ROOT / "collector" / "sample_batch.json"
     save_json_atomic(sample_file, collected_records)
     logger.info(f"Sample data persisted to {sample_file}")
 
-    publish_batch(
-        KAFKA_TOPIC_TRAFFIC_RAW,
-        f"flow:{batch_id}",
-        {
-            "schema_version": 1,
-            "data_type": "traffic_flow",
-            "batch_id": batch_id,
-            "payload": collected_records,
-        },
-    )
-    logger.info("Published Flow batch %s to Kafka topic %s", batch_id, KAFKA_TOPIC_TRAFFIC_RAW)
+    if use_direct_s3:
+        from config.storage import (
+            ensure_bucket_exists,
+            get_s3_client,
+            get_s3_config,
+            put_bytes,
+        )
+        s3_cfg = get_s3_config()
+        bucket_bronze = s3_cfg["bucket_bronze"]
+        s3_client = get_s3_client(s3_cfg)
+        ensure_bucket_exists(s3_client, bucket_bronze)
+
+        object_key = (
+            f"tomtom/flow/{batch_datetime.strftime('%Y/%m/%d')}/"
+            f"traffic_raw_{batch_id}.json"
+        )
+        encoded = json.dumps(
+            collected_records, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        put_bytes(
+            s3_client,
+            bucket_bronze,
+            object_key,
+            encoded,
+            content_type="application/json",
+        )
+        logger.info("Uploaded Flow batch %s directly to s3://%s/%s", batch_id, bucket_bronze, object_key)
+    else:
+        from collector.kafka_producer import publish_batch
+        publish_batch(
+            KAFKA_TOPIC_TRAFFIC_RAW,
+            f"flow:{batch_id}",
+            {
+                "schema_version": 1,
+                "data_type": "traffic_flow",
+                "batch_id": batch_id,
+                "payload": collected_records,
+            },
+        )
+        logger.info("Published Flow batch %s to Kafka topic %s", batch_id, KAFKA_TOPIC_TRAFFIC_RAW)
 
     return collected_records
 
+
 if __name__ == "__main__":
-    records = run_collector()
+    parser = argparse.ArgumentParser(description="TomTom Hanoi Traffic Flow Collector")
+    parser.add_argument("--config", default="config/hanoi_corridors.json", help="Path to hanoi_corridors.json")
+    parser.add_argument(
+        "--direct-s3",
+        action="store_true",
+        default=None,
+        help="Upload Bronze JSON directly to S3 instead of Kafka",
+    )
+    args = parser.parse_args()
+    records = run_collector(
+        config_path=args.config,
+        direct_s3=True if args.direct_s3 else None,
+    )
 

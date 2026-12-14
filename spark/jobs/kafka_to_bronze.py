@@ -4,14 +4,24 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from datetime import datetime, timezone
-from io import BytesIO
-from urllib.parse import urlparse
+from pathlib import Path
 
 from confluent_kafka import Consumer, KafkaError, TopicPartition
 from dotenv import load_dotenv
-from minio import Minio
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config.storage import (
+    ensure_bucket_exists,
+    get_s3_client,
+    get_s3_config,
+    put_bytes,
+)
 
 
 logging.basicConfig(
@@ -20,30 +30,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("KafkaToBronze")
 
-load_dotenv()
-
-
-def get_minio_client():
-    endpoint_raw = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
-    if "://" in endpoint_raw:
-        parsed_endpoint = urlparse(endpoint_raw)
-        endpoint = parsed_endpoint.netloc
-        secure = parsed_endpoint.scheme == "https"
-    else:
-        endpoint = endpoint_raw
-        secure = False
-
-    access_key = os.getenv("MINIO_ACCESS_KEY")
-    secret_key = os.getenv("MINIO_SECRET_KEY")
-    if not access_key or not secret_key:
-        raise ValueError("MINIO_ACCESS_KEY and MINIO_SECRET_KEY must be configured.")
-
-    return Minio(
-        endpoint,
-        access_key=access_key,
-        secret_key=secret_key,
-        secure=secure,
-    )
+load_dotenv(PROJECT_ROOT / ".env")
 
 
 def timestamp_from_value(value):
@@ -100,14 +87,22 @@ def persist_message(client, bucket, message):
 
     object_name, payload = object_name_for_batch(envelope)
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    client.put_object(
-        bucket,
-        object_name,
-        BytesIO(encoded),
-        length=len(encoded),
-        content_type="application/json",
-    )
-    logger.info("Persisted Kafka message to s3://%s/%s", bucket, object_name)
+    try:
+        if client is None:
+            raise RuntimeError("S3 client unavailable.")
+        put_bytes(client, bucket, object_name, encoded, content_type="application/json")
+        logger.info("Persisted Kafka message to s3://%s/%s", bucket, object_name)
+    except Exception:
+        if os.getenv("STRICT_OBJECT_STORAGE", "true").strip().lower() == "true":
+            raise
+        fallback_path = PROJECT_ROOT / "data" / "bronze" / object_name
+        fallback_path.parent.mkdir(parents=True, exist_ok=True)
+        fallback_path.write_bytes(encoded)
+        logger.warning(
+            "Object storage write failed; persisted local fallback Bronze file to %s",
+            fallback_path,
+            exc_info=True,
+        )
     return object_name
 
 
@@ -117,10 +112,18 @@ def drain_topic(idle_timeout_seconds=10):
     if not bootstrap_servers:
         raise ValueError("KAFKA_BOOTSTRAP_SERVERS must be configured.")
 
-    bucket = os.getenv("MINIO_BUCKET_BRONZE", "lakehouse-bronze")
-    client = get_minio_client()
-    if not client.bucket_exists(bucket):
-        client.make_bucket(bucket)
+    s3_cfg = get_s3_config()
+    bucket = s3_cfg["bucket_bronze"]
+    strict_storage = os.getenv("STRICT_OBJECT_STORAGE", "true").strip().lower() == "true"
+    client = None
+    try:
+        client = get_s3_client(s3_cfg)
+        ensure_bucket_exists(client, bucket)
+    except Exception:
+        if strict_storage:
+            raise
+        logger.warning("S3 initialization failed; falling back to local Bronze directory.", exc_info=True)
+        client = None
 
     consumer = Consumer({
         "bootstrap.servers": bootstrap_servers,
