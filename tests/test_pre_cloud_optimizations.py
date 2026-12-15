@@ -73,6 +73,25 @@ class OnDemandCacheTests(unittest.TestCase):
         self.assertEqual(res["action"], "error")
         self.assertNotIn("HPH", on_demand._last_checked_utc)
 
+    def test_tier2_daily_quota_limit_skips_tomtom_fetch(self):
+        mock_cur = MagicMock()
+        mock_cur.fetchone.return_value = None  # ON CONFLICT ... WHERE request_count < limit returned 0 rows
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=None), \
+                patch.object(on_demand, "get_db_connection", return_value=mock_conn), \
+                patch.object(on_demand, "release_db_connection") as mock_release, \
+                patch.object(on_demand, "_fetch_tomtom_incidents") as mock_fetch, \
+                patch.dict("os.environ", {"TOMTOM_API_KEY": "dummy-key", "ON_DEMAND_DAILY_LIMIT": "300"}):
+            res = on_demand.ensure_city_fresh("HPH")
+
+        self.assertEqual(res["action"], "skip")
+        self.assertEqual(res["reason"], "daily_limit_reached")
+        mock_fetch.assert_not_called()
+        mock_conn.commit.assert_called_once()
+        mock_release.assert_called_once_with(mock_conn, close=False)
+
 
 class PruneSnapshotsTests(unittest.TestCase):
     def test_dry_run_only_queries_counts_and_never_commits(self):

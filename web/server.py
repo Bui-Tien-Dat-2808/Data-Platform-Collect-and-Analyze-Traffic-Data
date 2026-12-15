@@ -7,7 +7,7 @@ Includes Google Maps-like traffic severity color tagging and Auto-refresh suppor
 import logging
 import os
 from typing import Optional
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -29,7 +29,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 app = FastAPI(
     title="Urban Traffic Intelligence API",
-    description="Backend API serving real-time urban traffic congestion and road incident metrics for Hanoi, HCMC, and Da Nang.",
+    description="Backend API serving real-time urban traffic congestion and road incident metrics across monitored Vietnamese cities.",
     version="1.0.0"
 )
 
@@ -45,10 +45,20 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_allow_origins,
     allow_credentials=False,
-    allow_methods=["*"],
+    allow_methods=["GET", "HEAD", "OPTIONS"],
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """Attach baseline browser security headers to all HTTP responses."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 # Mount static files (Frontend HTML/CSS/JS)
 STATIC_DIR = BASE_DIR / "static"
@@ -82,9 +92,49 @@ def api_get_cities():
         logger.exception("Failed to fetch monitored cities")
         raise HTTPException(status_code=500, detail="Internal server error")
 
+CITY_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
+
+
+@app.get("/api/dashboard")
+def api_get_dashboard(
+    city_id: str = Query(
+        "HAN",
+        min_length=2,
+        max_length=16,
+        pattern=CITY_ID_PATTERN,
+        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+    )
+):
+    """Retrieve live KPIs, incidents, and type distribution for a city in one request."""
+    city_id = city_id.upper()
+    try:
+        ensure_city_fresh(city_id)
+        kpi = get_live_city_kpi(city_id)
+        incidents = get_live_city_incidents(city_id)
+        distribution = get_incident_type_distribution(city_id)
+        return {
+            "status": "success",
+            "city_id": city_id,
+            "data": {
+                "kpi": kpi,
+                "incidents": incidents,
+                "distribution": distribution,
+            },
+        }
+    except Exception:
+        logger.exception("Failed to fetch dashboard data for city_id=%s", city_id)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
 @app.get("/api/incidents")
 def api_get_incidents(
-    city_id: str = Query("HAN", description="City identifier: HAN, SGN, or DAD")
+    city_id: str = Query(
+        "HAN",
+        min_length=2,
+        max_length=16,
+        pattern=CITY_ID_PATTERN,
+        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+    )
 ):
     """
     Retrieve live traffic congestion points and road incidents for the selected city.
@@ -106,7 +156,13 @@ def api_get_incidents(
 
 @app.get("/api/kpi")
 def api_get_kpi(
-    city_id: str = Query("HAN", description="City identifier: HAN, SGN, or DAD")
+    city_id: str = Query(
+        "HAN",
+        min_length=2,
+        max_length=16,
+        pattern=CITY_ID_PATTERN,
+        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+    )
 ):
     """Retrieve live aggregated KPI metrics (total spots, queue length, delay)."""
     city_id = city_id.upper()
@@ -124,7 +180,13 @@ def api_get_kpi(
 
 @app.get("/api/distribution")
 def api_get_distribution(
-    city_id: str = Query("HAN", description="City identifier: HAN, SGN, or DAD")
+    city_id: str = Query(
+        "HAN",
+        min_length=2,
+        max_length=16,
+        pattern=CITY_ID_PATTERN,
+        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+    )
 ):
     """Retrieve distribution breakdown of incident categories for charting."""
     city_id = city_id.upper()
@@ -142,7 +204,13 @@ def api_get_distribution(
 
 @app.get("/api/health")
 def api_health():
-    """Health check endpoint verifying database connectivity."""
+    """Fast zero-DB liveness probe for Render/load balancers without waking Postgres."""
+    return {"status": "healthy", "service": "traffic-web-backend"}
+
+
+@app.get("/api/health/db")
+def api_health_db():
+    """Readiness probe verifying PostgreSQL connectivity."""
     if check_db_health():
         return {"status": "healthy", "service": "traffic-web-backend", "database": "connected"}
     return JSONResponse(

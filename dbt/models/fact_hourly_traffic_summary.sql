@@ -1,4 +1,8 @@
-{{ config(materialized='table') }}
+{{ config(
+    materialized='incremental',
+    unique_key=['corridor_id', 'point_id', 'date_key', 'hour_key'],
+    incremental_strategy='delete+insert'
+) }}
 
 SELECT
     corridor_id,
@@ -16,6 +20,9 @@ SELECT
         ELSE 'SEVERE_CONGESTION'
     END AS hourly_congestion_status
 FROM {{ ref('fact_traffic_flow_15min') }}
+{% if is_incremental() %}
+WHERE DATE(timestamp_vn) >= CURRENT_DATE - INTERVAL '3 days'
+{% endif %}
 GROUP BY
     corridor_id,
     point_id,

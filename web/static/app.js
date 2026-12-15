@@ -15,6 +15,7 @@ let activeCategory = 'all';
 let activeCameraAnimId = null;
 let focusPulseMarker = null;
 let hoveredIncidentId = null;
+let lastDashboardRefreshAt = Date.now();
 const kpiNumericState = {};
 const kpiAnimFrames = {};
 
@@ -42,16 +43,19 @@ const chartColorByLabel = {
 const fallbackChartColors = ['#b42332', '#b45309', '#7434a4', '#30336b', '#087443', '#1d4ed8'];
 
 async function initializeDashboard() {
-  await loadCitiesConfig();
   setupEventListeners();
-  const dashboardLoad = loadDashboardData(currentCity, { showListSkeleton: true });
   const mapLoad = loadMap4dAndInitialize();
-  await dashboardLoad;
-  await mapLoad;
+  const citiesLoad = loadCitiesConfig();
+  const dashboardLoad = citiesLoad.then(() =>
+    loadDashboardData(currentCity, { showListSkeleton: true })
+  );
+  await Promise.all([dashboardLoad, mapLoad]);
   startAutoRefreshTimer();
 }
 
 async function loadMap4dAndInitialize() {
+  const mapElement = document.getElementById('map');
+  mapElement?.removeAttribute('data-map-error');
   try {
     const configResponse = await fetch('/api/map-config');
     if (!configResponse.ok) throw new Error(`Map config returned HTTP ${configResponse.status}`);
@@ -67,9 +71,18 @@ async function loadMap4dAndInitialize() {
     }
   } catch (error) {
     console.error('Không thể khởi tạo bản đồ Map4D:', error);
-    const mapElement = document.getElementById('map');
+    if (!mapElement) return;
     mapElement.setAttribute('data-map-error', 'true');
-    mapElement.innerHTML = '<div class="map-load-error" role="alert"><strong>Không thể tải bản đồ Map4D</strong><span>Dữ liệu giao thông vẫn được cập nhật bình thường.</span></div>';
+    mapElement.innerHTML =
+      '<div class="map-load-error" role="alert">' +
+      '<strong>Không thể tải bản đồ Map4D</strong>' +
+      '<span>Dữ liệu giao thông vẫn được cập nhật bình thường.</span>' +
+      '<button id="btnRetryMap" class="button button-secondary" type="button" style="margin-top:8px;justify-self:center;">Thử tải lại bản đồ</button>' +
+      '</div>';
+    document.getElementById('btnRetryMap')?.addEventListener('click', () => {
+      mapElement.innerHTML = '';
+      loadMap4dAndInitialize();
+    }, { once: true });
   }
 }
 
@@ -168,22 +181,25 @@ function initMap() {
   });
   updateMapCityName();
   const mapElement = document.getElementById('map');
-  mapElement.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const markerElement = event.target.closest('[data-incident-id]');
-    if (!markerElement) return;
-    event.preventDefault();
-    selectIncident(markerElement.dataset.incidentId, { keyboard: true });
-  });
-  mapElement.addEventListener('click', (event) => {
-    if (event.target.closest('[data-popup-close]')) {
-      event.stopPropagation();
-      closeIncidentPopups();
-    }
-  });
-  ['pointerdown', 'wheel', 'touchstart'].forEach((eventName) => {
-    mapElement.addEventListener(eventName, cancelCameraAnimation, { passive: true });
-  });
+  if (!mapElement.dataset.listenersBound) {
+    mapElement.dataset.listenersBound = 'true';
+    mapElement.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      const markerElement = event.target.closest('[data-incident-id]');
+      if (!markerElement) return;
+      event.preventDefault();
+      selectIncident(markerElement.dataset.incidentId, { keyboard: true });
+    });
+    mapElement.addEventListener('click', (event) => {
+      if (event.target.closest('[data-popup-close]')) {
+        event.stopPropagation();
+        closeIncidentPopups();
+      }
+    });
+    ['pointerdown', 'wheel', 'touchstart'].forEach((eventName) => {
+      mapElement.addEventListener(eventName, cancelCameraAnimation, { passive: true });
+    });
+  }
 
   popupMarker = new window.map4d.Marker({
     position: { lat: defaultCity.center[0], lng: defaultCity.center[1] },
@@ -451,10 +467,20 @@ function setupEventListeners() {
       renderIncidentList();
     });
   });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    const elapsedSeconds = (Date.now() - lastDashboardRefreshAt) / 1000;
+    if (elapsedSeconds >= REFRESH_INTERVAL_SECONDS) {
+      loadDashboardData(currentCity);
+      resetRefreshTimer();
+    }
+  });
 }
 
 function startAutoRefreshTimer() {
   window.setInterval(() => {
+    if (document.hidden) return;
     refreshCountdown -= 1;
     if (refreshCountdown <= 0) {
       loadDashboardData(currentCity);
@@ -467,6 +493,7 @@ function startAutoRefreshTimer() {
 
 function resetRefreshTimer() {
   refreshCountdown = REFRESH_INTERVAL_SECONDS;
+  lastDashboardRefreshAt = Date.now();
   updateRefreshCountdown();
 }
 
@@ -510,24 +537,20 @@ async function loadDashboardData(cityId, { showListSkeleton = false } = {}) {
 
   try {
     const city = encodeURIComponent(cityId);
-    const [kpiResult, incidentsResult, distributionResult] = await Promise.all([
-      fetchJson(`/api/kpi?city_id=${city}`),
-      fetchJson(`/api/incidents?city_id=${city}`),
-      fetchJson(`/api/distribution?city_id=${city}`)
-    ]);
+    const result = await fetchJson(`/api/dashboard?city_id=${city}`);
 
     if (requestId !== requestSequence) return;
-    if (kpiResult.status !== 'success' ||
-        incidentsResult.status !== 'success' ||
-        distributionResult.status !== 'success') {
+    if (result.status !== 'success' || !result.data) {
       throw new Error('API returned an unsuccessful response');
     }
 
-    updateKPIs(kpiResult.data);
-    renderIncidents(incidentsResult.data);
-    updateChart(distributionResult.data);
-    setDataStatus('ready', kpiResult.data.last_updated_time
-      ? `Dữ liệu lúc ${kpiResult.data.last_updated_time}`
+    const { kpi = {}, incidents = [], distribution = [] } = result.data;
+    lastDashboardRefreshAt = Date.now();
+    updateKPIs(kpi);
+    renderIncidents(incidents);
+    updateChart(distribution);
+    setDataStatus('ready', kpi.last_updated_time
+      ? `Dữ liệu lúc ${kpi.last_updated_time}`
       : 'Đã đồng bộ dữ liệu');
     setDataMessage('');
   } catch (error) {

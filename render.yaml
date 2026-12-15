@@ -21,3 +21,5 @@ services:
         sync: false
       - key: ON_DEMAND_CACHE_TTL_MINUTES
         value: "10"
+      - key: ON_DEMAND_DAILY_LIMIT
+        value: "300"

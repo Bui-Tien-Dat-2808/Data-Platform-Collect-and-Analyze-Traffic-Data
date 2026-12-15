@@ -199,6 +199,7 @@ def run_multi_city_collector(
         publish_batch = kafka_publish_batch
 
     all_city_results = {}
+    failed_cities = []
     batch_timestamp = datetime.now(timezone.utc)
     ts_str = batch_timestamp.strftime("%Y%m%d_%H%M%S")
 
@@ -210,76 +211,90 @@ def run_multi_city_collector(
     for city in cities:
         c_id = city["city_id"]
         c_name = city["city_name"]
-        bbox_str = build_bbox_str(city["bbox"])
+        try:
+            bbox_str = build_bbox_str(city["bbox"])
 
-        logger.info(f"Fetching incidents for {c_name} ({c_id}) [bbox={bbox_str}]...")
-        raw_response = fetch_incidents(bbox_str, TOMTOM_API_KEY)
-        incidents_raw = raw_response.get("incidents") or []
+            logger.info(f"Fetching incidents for {c_name} ({c_id}) [bbox={bbox_str}]...")
+            raw_response = fetch_incidents(bbox_str, TOMTOM_API_KEY)
+            incidents_raw = raw_response.get("incidents") or []
 
-        incidents = [normalize_incident(item, c_id, c_name) for item in incidents_raw]
-        logger.info(f"-> {c_name}: Found {len(incidents)} incidents.")
+            incidents = [normalize_incident(item, c_id, c_name) for item in incidents_raw]
+            logger.info(f"-> {c_name}: Found {len(incidents)} incidents.")
 
-        city_payload = {
-            "metadata": {
-                "city_id": c_id,
-                "city_name": c_name,
-                "ingestion_timestamp_utc": batch_timestamp.isoformat(),
-                "source": "TomTom Incident Details API",
-                "bbox": bbox_str,
-                "total_incidents": len(incidents)
-            },
-            "incidents": incidents,
-            "raw_response": raw_response
-        }
-
-        # Save city sample locally
-        city_file = SAMPLE_OUTPUT_DIR / f"sample_incidents_{c_id.lower()}.json"
-        save_json_atomic(city_file, city_payload)
-
-        if use_direct_s3:
-            object_key = (
-                f"tomtom/incidents/city={c_id}/"
-                f"{batch_timestamp.strftime('%Y/%m/%d')}/"
-                f"incidents_{c_id}_{ts_str}.json"
-            )
-            encoded = json.dumps(
-                city_payload, ensure_ascii=False, separators=(",", ":")
-            ).encode("utf-8")
-            put_bytes(
-                s3_client,
-                bucket_bronze,
-                object_key,
-                encoded,
-                content_type="application/json",
-            )
-            logger.info(
-                "Uploaded %s incidents batch directly to s3://%s/%s",
-                c_id,
-                bucket_bronze,
-                object_key,
-            )
-        else:
-            publish_batch(
-                KAFKA_TOPIC_TRAFFIC_RAW,
-                f"incidents:{c_id}:{ts_str}",
-                {
-                    "schema_version": 1,
-                    "data_type": "traffic_incidents",
-                    "batch_id": ts_str,
+            city_payload = {
+                "metadata": {
                     "city_id": c_id,
-                    "payload": city_payload,
+                    "city_name": c_name,
+                    "ingestion_timestamp_utc": batch_timestamp.isoformat(),
+                    "source": "TomTom Incident Details API",
+                    "bbox": bbox_str,
+                    "total_incidents": len(incidents)
                 },
-            )
-            logger.info("Published %s incidents batch to Kafka topic %s", c_id, KAFKA_TOPIC_TRAFFIC_RAW)
+                "incidents": incidents,
+                "raw_response": raw_response
+            }
 
-        all_city_results[c_id] = city_payload
+            # Save city sample locally
+            city_file = SAMPLE_OUTPUT_DIR / f"sample_incidents_{c_id.lower()}.json"
+            save_json_atomic(city_file, city_payload)
+
+            if use_direct_s3:
+                object_key = (
+                    f"tomtom/incidents/city={c_id}/"
+                    f"{batch_timestamp.strftime('%Y/%m/%d')}/"
+                    f"incidents_{c_id}_{ts_str}.json"
+                )
+                encoded = json.dumps(
+                    city_payload, ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")
+                put_bytes(
+                    s3_client,
+                    bucket_bronze,
+                    object_key,
+                    encoded,
+                    content_type="application/json",
+                )
+                logger.info(
+                    "Uploaded %s incidents batch directly to s3://%s/%s",
+                    c_id,
+                    bucket_bronze,
+                    object_key,
+                )
+            else:
+                publish_batch(
+                    KAFKA_TOPIC_TRAFFIC_RAW,
+                    f"incidents:{c_id}:{ts_str}",
+                    {
+                        "schema_version": 1,
+                        "data_type": "traffic_incidents",
+                        "batch_id": ts_str,
+                        "city_id": c_id,
+                        "payload": city_payload,
+                    },
+                )
+                logger.info("Published %s incidents batch to Kafka topic %s", c_id, KAFKA_TOPIC_TRAFFIC_RAW)
+
+            all_city_results[c_id] = city_payload
+        except Exception as exc:
+            failed_cities.append(c_id)
+            logger.exception("Failed collecting/publishing incidents for %s (%s): %s", c_name, c_id, exc)
         time.sleep(0.5)
+
+    if cities and not all_city_results:
+        raise RuntimeError(f"All cities failed incident collection: {', '.join(failed_cities)}")
 
     # Save combined sample
     combined_file = SAMPLE_OUTPUT_DIR / "sample_incidents.json"
     save_json_atomic(combined_file, all_city_results)
 
-    logger.info("Multi-City ingestion cycle completed successfully!")
+    if failed_cities:
+        logger.warning(
+            "Multi-City ingestion completed with partial failures (succeeded=%s, failed=%s).",
+            list(all_city_results.keys()),
+            failed_cities,
+        )
+    else:
+        logger.info("Multi-City ingestion cycle completed successfully!")
     return all_city_results
 
 if __name__ == "__main__":

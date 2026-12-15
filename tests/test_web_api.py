@@ -1,9 +1,11 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import psycopg2
 from fastapi.testclient import TestClient
 
+from web import database as web_database
 from web import server
 
 
@@ -12,9 +14,23 @@ class WebApiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.client = TestClient(server.app)
 
-    def test_health_returns_200_when_db_connected(self):
-        with patch.object(server, "check_db_health", return_value=True):
+    def test_health_liveness_returns_200_without_db_check(self):
+        with patch.object(server, "check_db_health") as mock_db_health:
             response = self.client.get("/api/health")
+
+        mock_db_health.assert_not_called()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "status": "healthy",
+                "service": "traffic-web-backend",
+            },
+        )
+
+    def test_health_db_returns_200_when_db_connected(self):
+        with patch.object(server, "check_db_health", return_value=True):
+            response = self.client.get("/api/health/db")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -26,9 +42,9 @@ class WebApiTests(unittest.TestCase):
             },
         )
 
-    def test_health_returns_503_when_db_disconnected(self):
+    def test_health_db_returns_503_when_db_disconnected(self):
         with patch.object(server, "check_db_health", return_value=False):
-            response = self.client.get("/api/health")
+            response = self.client.get("/api/health/db")
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(
@@ -155,6 +171,7 @@ class WebApiTests(unittest.TestCase):
         leaked_secret = "psycopg2 error: password=super_secret_internal_detail"
         endpoints = [
             ("/api/cities", "get_monitored_cities"),
+            ("/api/dashboard?city_id=HAN", "get_live_city_kpi"),
             ("/api/incidents?city_id=HAN", "get_live_city_incidents"),
             ("/api/kpi?city_id=HAN", "get_live_city_kpi"),
             ("/api/distribution?city_id=HAN", "get_incident_type_distribution"),
@@ -193,6 +210,80 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers.get("content-encoding"), "gzip")
         self.assertEqual(response.json()["count"], 25)
+
+    def test_dashboard_endpoint_returns_composite_payload_with_single_fresh_check(self):
+        sample_kpi = {"total_incidents": 3}
+        sample_incidents = [{"incident_id": "inc-1"}]
+        sample_dist = [{"type_label": "Ùn tắc", "incident_count": 3}]
+
+        with patch.object(server, "ensure_city_fresh") as mock_fresh, \
+                patch.object(server, "get_live_city_kpi", return_value=sample_kpi) as mock_kpi, \
+                patch.object(server, "get_live_city_incidents", return_value=sample_incidents) as mock_inc, \
+                patch.object(server, "get_incident_type_distribution", return_value=sample_dist) as mock_dist:
+            response = self.client.get("/api/dashboard?city_id=han")
+
+        mock_fresh.assert_called_once_with("HAN")
+        mock_kpi.assert_called_once_with("HAN")
+        mock_inc.assert_called_once_with("HAN")
+        mock_dist.assert_called_once_with("HAN")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "status": "success",
+                "city_id": "HAN",
+                "data": {
+                    "kpi": sample_kpi,
+                    "incidents": sample_incidents,
+                    "distribution": sample_dist,
+                },
+            },
+        )
+
+    def test_city_endpoints_reject_invalid_city_id(self):
+        for path in ("/api/dashboard", "/api/incidents", "/api/kpi", "/api/distribution"):
+            for bad_id in ("A", "HAN;DROP"):
+                with self.subTest(path=path, city_id=bad_id):
+                    response = self.client.get(f"{path}?city_id={bad_id}")
+                    self.assertEqual(response.status_code, 422)
+
+    def test_security_headers_attached_to_responses(self):
+        response = self.client.get("/api/health")
+        self.assertEqual(response.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(response.headers.get("x-frame-options"), "SAMEORIGIN")
+        self.assertEqual(
+            response.headers.get("referrer-policy"),
+            "strict-origin-when-cross-origin",
+        )
+
+
+class WebDatabaseRetryTests(unittest.TestCase):
+    def test_run_query_retries_once_on_operational_error_and_closes_stale_conn(self):
+        stale_conn = MagicMock()
+        fresh_conn = MagicMock()
+        attempts = {"count": 0}
+
+        def flaky_query(conn):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise psycopg2.OperationalError("SSL connection closed unexpectedly")
+            return ["ok"]
+
+        with patch.object(web_database, "get_db_connection", side_effect=[stale_conn, fresh_conn]), \
+                patch.object(web_database, "release_db_connection") as mock_release:
+            result = web_database._run_query(flaky_query)
+
+        self.assertEqual(result, ["ok"])
+        self.assertEqual(attempts["count"], 2)
+        stale_conn.rollback.assert_called_once()
+        fresh_conn.rollback.assert_not_called()
+        self.assertEqual(
+            mock_release.call_args_list,
+            [
+                ((stale_conn,), {"close": True}),
+                ((fresh_conn,), {"close": False}),
+            ],
+        )
 
 
 if __name__ == "__main__":

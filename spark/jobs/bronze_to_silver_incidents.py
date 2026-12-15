@@ -155,7 +155,7 @@ def read_latest_minio_batch():
     client = get_s3_client(s3_cfg)
     utc_today = datetime.now(timezone.utc).date()
     object_pattern = re.compile(r"incidents_([A-Z0-9]+)_(\d{8}_\d{6})\.json$")
-    available_objects = {}
+    latest_by_city = {}
 
     with open(LOCAL_CITIES_CONFIG, "r", encoding="utf-8") as file:
         expected_city_ids = [
@@ -171,31 +171,31 @@ def read_latest_minio_batch():
             for key in list_keys(client, bucket_bronze, prefix=prefix):
                 match = object_pattern.search(key)
                 if match and match.group(1) == city_id:
-                    available_objects.setdefault(match.group(2), {})[city_id] = key
+                    candidate = (match.group(2), key)
+                    if city_id not in latest_by_city or candidate > latest_by_city[city_id]:
+                        latest_by_city[city_id] = candidate
 
-    if not available_objects:
+    if not latest_by_city:
         raise FileNotFoundError(
             f"No S3 incident batches found for {utc_today} or the previous day "
             f"in {bucket_bronze}."
         )
 
-    latest_batch = max(available_objects)
-    selected_objects = available_objects[latest_batch]
-    missing_cities = sorted(set(expected_city_ids) - set(selected_objects))
+    missing_cities = sorted(set(expected_city_ids) - set(latest_by_city))
     if missing_cities:
-        raise FileNotFoundError(
-            f"Latest S3 incident batch {latest_batch} is missing cities: "
-            f"{', '.join(missing_cities)}"
+        logger.warning(
+            "No recent S3 incident batch found for cities: %s; processing available cities %s.",
+            ", ".join(missing_cities),
+            ", ".join(sorted(latest_by_city)),
         )
 
     logger.info(
-        "Reading latest S3 incident batch %s for cities %s",
-        latest_batch,
-        ", ".join(expected_city_ids)
+        "Reading latest S3 incident objects per city for %s",
+        ", ".join(f"{cid}={ts}" for cid, (ts, _key) in latest_by_city.items()),
     )
     return {
-        city_id: read_minio_json(selected_objects[city_id])
-        for city_id in expected_city_ids
+        city_id: read_minio_json(key)
+        for city_id, (_ts, key) in latest_by_city.items()
     }
 
 

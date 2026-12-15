@@ -414,20 +414,14 @@ def main(lookback_days: int = 2, load_all: bool = False):
     )
 
     if not SILVER_DIR.exists():
-
-        raise FileNotFoundError(
-            f"Silver directory not found: {SILVER_DIR}"
-        )
+        logger.info("No Silver incident Parquet files found; skipping load cleanly.")
+        return
 
     # Step 1: Read Silver Parquet (mặc định chỉ đọc partition gần nhất để tránh OOM khi chạy 24/7)
     df = read_silver_parquet(SILVER_DIR, lookback_days=lookback_days, load_all=load_all)
 
     if df.empty:
-
-        logger.warning(
-            "Pipeline stopped: no Silver data."
-        )
-
+        logger.info("No Silver incident Parquet files found; skipping load cleanly.")
         return
 
     # Step 2: Prepare data

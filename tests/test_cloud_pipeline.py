@@ -2,8 +2,9 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +13,7 @@ import yaml
 from collector import multi_city_collector, tomtom_collector
 from config import db_config
 from scripts import run_cloud_pipeline
+from spark.jobs import load_incidents_to_postgres, load_to_postgres
 from web import database as web_database
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +93,10 @@ class DatabaseConfigTests(unittest.TestCase):
             {
                 "dsn": "postgresql://user:pass@ep-demo.neon.tech/traffic_dw",
                 "connect_timeout": 10,
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 5,
                 "sslmode": "require",
             },
         )
@@ -155,6 +161,43 @@ class DirectS3CollectorTests(unittest.TestCase):
         self.assertRegex(key, r"^tomtom/flow/\d{4}/\d{2}/\d{2}/traffic_raw_\d{8}_\d{6}\.json$")
         self.assertEqual(len(payload), 12)
 
+    def test_multi_city_collector_isolates_single_city_failure(self):
+        fake_client = MagicMock()
+        put_calls = []
+
+        def flaky_fetch(bbox_str, api_key, max_retries=3):
+            if "106.55" in bbox_str:
+                raise RuntimeError("SGN temporary timeout")
+            return {"incidents": []}
+
+        def record_put(client, bucket, key, data, content_type="application/octet-stream"):
+            put_calls.append(key)
+
+        with patch.dict(sys.modules, {"confluent_kafka": None}), \
+                patch.object(multi_city_collector, "TOMTOM_API_KEY", "dummy-key"), \
+                patch.object(multi_city_collector, "fetch_incidents", side_effect=flaky_fetch), \
+                patch.object(multi_city_collector, "save_json_atomic"), \
+                patch.object(multi_city_collector.time, "sleep"), \
+                patch("config.storage.get_s3_config", return_value={"bucket_bronze": "lakehouse-bronze"}), \
+                patch("config.storage.get_s3_client", return_value=fake_client), \
+                patch("config.storage.ensure_bucket_exists"), \
+                patch("config.storage.put_bytes", side_effect=record_put):
+            results = multi_city_collector.run_multi_city_collector(direct_s3=True)
+
+        self.assertEqual(set(results), {"HAN", "DAD"})
+        self.assertEqual(len(put_calls), 2)
+
+        with patch.dict(sys.modules, {"confluent_kafka": None}), \
+                patch.object(multi_city_collector, "TOMTOM_API_KEY", "dummy-key"), \
+                patch.object(multi_city_collector, "fetch_incidents", side_effect=RuntimeError("all down")), \
+                patch.object(multi_city_collector, "save_json_atomic"), \
+                patch.object(multi_city_collector.time, "sleep"), \
+                patch("config.storage.get_s3_config", return_value={"bucket_bronze": "lakehouse-bronze"}), \
+                patch("config.storage.get_s3_client", return_value=fake_client), \
+                patch("config.storage.ensure_bucket_exists"):
+            with self.assertRaisesRegex(RuntimeError, "All cities failed"):
+                multi_city_collector.run_multi_city_collector(direct_s3=True)
+
 
 class CloudOrchestratorTests(unittest.TestCase):
     def test_populate_postgres_env_from_database_url(self):
@@ -213,6 +256,102 @@ class CloudOrchestratorTests(unittest.TestCase):
 
         self.assertEqual(plan, {"incidents": True, "flow": True, "prune": False})
         mock_subproc.assert_not_called()
+
+    def test_watermark_execution_plan_handles_cron_jitter(self):
+        # 03:17 VN = 20:17 UTC (previous day): jittered past 03:00 -> prune still triggers if not yet run today
+        vn_0317_utc = datetime(2026, 12, 6, 20, 17, 0, tzinfo=timezone.utc)
+        plan_prune = run_cloud_pipeline.resolve_execution_plan(
+            "auto",
+            now_utc=vn_0317_utc,
+            watermarks={
+                "last_incident_utc": vn_0317_utc - timedelta(minutes=10),
+                "last_flow_vn": vn_0317_utc.astimezone(run_cloud_pipeline.VN_TZ) - timedelta(minutes=10),
+                "last_prune_date_vn": date(2026, 12, 6),
+            },
+        )
+        self.assertFalse(plan_prune["incidents"])
+        self.assertFalse(plan_prune["flow"])
+        self.assertTrue(plan_prune["prune"])
+
+        # Same day already pruned -> prune is False; >=25m overnight triggers incidents + flow
+        plan_after_prune = run_cloud_pipeline.resolve_execution_plan(
+            "auto",
+            now_utc=vn_0317_utc,
+            watermarks={
+                "last_incident_utc": vn_0317_utc - timedelta(minutes=26),
+                "last_flow_vn": vn_0317_utc.astimezone(run_cloud_pipeline.VN_TZ) - timedelta(minutes=26),
+                "last_prune_date_vn": date(2026, 12, 7),
+            },
+        )
+        self.assertTrue(plan_after_prune["incidents"])
+        self.assertTrue(plan_after_prune["flow"])
+        self.assertFalse(plan_after_prune["prune"])
+
+        # Daytime 14:09 VN = 07:09 UTC: flow runs at >=13m, skips at <13m
+        vn_1409_utc = datetime(2026, 12, 7, 7, 9, 0, tzinfo=timezone.utc)
+        vn_1409_local = vn_1409_utc.astimezone(run_cloud_pipeline.VN_TZ)
+        plan_day_due = run_cloud_pipeline.resolve_execution_plan(
+            "auto",
+            now_utc=vn_1409_utc,
+            watermarks={
+                "last_incident_utc": vn_1409_utc - timedelta(minutes=5),
+                "last_flow_vn": vn_1409_local - timedelta(minutes=14),
+                "last_prune_date_vn": date(2026, 12, 7),
+            },
+        )
+        self.assertTrue(plan_day_due["incidents"])
+        self.assertTrue(plan_day_due["flow"])
+        self.assertFalse(plan_day_due["prune"])
+
+        plan_day_skip = run_cloud_pipeline.resolve_execution_plan(
+            "auto",
+            now_utc=vn_1409_utc,
+            watermarks={
+                "last_incident_utc": vn_1409_utc - timedelta(minutes=5),
+                "last_flow_vn": vn_1409_local - timedelta(minutes=8),
+                "last_prune_date_vn": date(2026, 12, 7),
+            },
+        )
+        self.assertTrue(plan_day_skip["incidents"])
+        self.assertFalse(plan_day_skip["flow"])
+
+    def test_build_dbt_run_command_scopes_by_executed_branches(self):
+        inc_cmd = run_cloud_pipeline._build_dbt_run_command(
+            "auto", {"incidents": True, "flow": False, "prune": False}
+        )
+        self.assertEqual(
+            inc_cmd,
+            ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.INCIDENT_DBT_MODELS],
+        )
+
+        flow_cmd = run_cloud_pipeline._build_dbt_run_command(
+            "flow", {"incidents": False, "flow": True, "prune": False}
+        )
+        self.assertEqual(
+            flow_cmd,
+            ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.FLOW_DBT_MODELS],
+        )
+
+        full_cmd = run_cloud_pipeline._build_dbt_run_command(
+            "full", {"incidents": True, "flow": True, "prune": False}
+        )
+        self.assertEqual(full_cmd, ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt"])
+
+
+class EmptySilverLoaderTests(unittest.TestCase):
+    def test_loaders_skip_cleanly_when_silver_directory_missing_or_empty(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing_dir = Path(tmp_dir) / "does_not_exist"
+            with patch.object(load_incidents_to_postgres, "SILVER_DIR", missing_dir), \
+                    patch.object(load_incidents_to_postgres, "load_to_postgres") as mock_inc_load:
+                load_incidents_to_postgres.main(lookback_days=1)
+            mock_inc_load.assert_not_called()
+
+            empty_flow_dir = Path(tmp_dir) / "empty_flow"
+            empty_flow_dir.mkdir()
+            with patch.object(load_to_postgres, "connect_postgres") as mock_flow_conn:
+                load_to_postgres.load_silver_to_postgres(str(empty_flow_dir), cleanup_after_load=False)
+            mock_flow_conn.assert_not_called()
 
 
 class DeploymentTemplateTests(unittest.TestCase):
