@@ -6,8 +6,7 @@ pydantic>=2.0.0
 # Streaming Buffer (Kafka)
 confluent-kafka>=2.3.0
 
-# Lakehouse & Distributed Processing
-pyspark>=3.5.0
+# Lakehouse Processing
 pyarrow>=14.0.0
 pandas>=2.1.0
 

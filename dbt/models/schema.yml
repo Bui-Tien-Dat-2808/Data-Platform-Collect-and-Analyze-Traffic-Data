@@ -17,7 +17,8 @@ models:
       - name: congestion_level
         tests:
           - accepted_values:
-              values: ['LOW / FREE_FLOW', 'MODERATE', 'HEAVY / CONGESTED']
+              arguments:
+                values: ['LOW / FREE_FLOW', 'MODERATE', 'HEAVY / CONGESTED']
 
   - name: fact_hourly_traffic_summary
     description: "Bảng tổng hợp vận tốc và độ trễ theo từng giờ"
@@ -28,7 +29,8 @@ models:
       - name: hourly_congestion_status
         tests:
           - accepted_values:
-              values: ['SMOOTH', 'SLIGHT_DELAY', 'SEVERE_CONGESTION']
+              arguments:
+                values: ['SMOOTH', 'SLIGHT_DELAY', 'SEVERE_CONGESTION']
 
   - name: fact_traffic_incidents
     description: "Bảng sự kiện từng sự cố giao thông toàn Hà Nội, TP.HCM và Đà Nẵng (accidents, traffic jams, road closures)"
@@ -43,8 +45,9 @@ models:
         tests:
           - not_null
           - relationships:
-              to: ref('dim_city')
-              field: city_id
+              arguments:
+                to: ref('dim_city')
+                field: city_id
       - name: incident_id
         description: "ID sự cố từ TomTom API"
         tests:
@@ -53,6 +56,10 @@ models:
         description: "Mã loại sự cố"
         tests:
           - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_incident_type')
+                field: incident_type
       - name: fetched_at_utc
         description: "Thời điểm thu thập dữ liệu theo UTC"
         tests:
@@ -66,6 +73,17 @@ models:
           - unique
           - not_null
       - name: city_name
+        tests:
+          - not_null
+
+  - name: dim_corridor
+    description: "Bảng chiều danh mục các tuyến đường và hành lang giám sát tại Hà Nội"
+    columns:
+      - name: corridor_id
+        tests:
+          - unique
+          - not_null
+      - name: corridor_name
         tests:
           - not_null
 
@@ -99,4 +117,3 @@ models:
         description: "Thứ trong tuần: 0 là Chủ nhật, 6 là Thứ bảy"
         tests:
           - not_null
-

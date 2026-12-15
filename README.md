@@ -1,255 +1,171 @@
 # Urban Traffic Data Platform
 
-An end-to-end, enterprise-grade **Medallion Lakehouse & Analytics Platform** designed to ingest, transform, analyze, and monitor metropolitan traffic congestion and road incidents in real time across the city of Hanoi.
+An end-to-end **Medallion Lakehouse & Real-Time GIS Analytics Platform** that collects, cleans, models, and visualizes urban traffic congestion and road incidents across **10 Vietnamese cities** (`3` Tier-1 continuously monitored cities + `7` Tier-2 on-demand cached provinces).
 
-[![Architecture](https://img.shields.io/badge/Architecture-Medallion%20Lakehouse-blue.svg)](#architecture)
-[![Orchestration](https://img.shields.io/badge/Orchestrator-Apache%20Airflow%202.8-017CEE.svg?logo=Apache%20Airflow)](https://airflow.apache.org/)
-[![Transformations](https://img.shields.io/badge/Transform-dbt%20Postgres-FF694B.svg?logo=dbt)](https://www.getdbt.com/)
-[![Storage](https://img.shields.io/badge/Object%20Storage-MinIO%20S3-C72C48.svg?logo=MinIO)](https://min.io/)
-[![Warehouse](https://img.shields.io/badge/Warehouse-PostgreSQL%2015-336791.svg?logo=PostgreSQL)](https://www.postgresql.org/)
-[![Visualization](https://img.shields.io/badge/BI-Power%20BI-F2C811.svg?logo=Power%20BI)](https://powerbi.microsoft.com/)
+- **Live Production Dashboard:** [https://urban-traffic-intelligence-d1m3.onrender.com/](https://urban-traffic-intelligence-d1m3.onrender.com/)
+- **Cloud Deployment Guide (0 VND):** [docs/CLOUD_DEPLOYMENT_GUIDE.md](docs/CLOUD_DEPLOYMENT_GUIDE.md)
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Render-46E3B7.svg)](https://urban-traffic-intelligence-d1m3.onrender.com/)
+[![Orchestration](https://img.shields.io/badge/Orchestrator-Airflow%20%7C%20GH%20Actions-017CEE.svg)](#architecture)
+[![Transformations](https://img.shields.io/badge/Transform-dbt%20Postgres-FF694B.svg)](dbt/dbt_project.yml)
+[![Object Storage](https://img.shields.io/badge/S3%20Storage-RustFS%20%7C%20Cloudflare%20R2-F38020.svg)](config/storage.py)
+[![Serving](https://img.shields.io/badge/Web%20GIS-FastAPI%20%2B%20Map4D%20v2.4-009688.svg)](web/server.py)
 
 ---
 
-## 🏛️ System Architecture
+## Architecture (Dual-Mode)
 
-The platform follows the **Medallion Architecture (Bronze &rarr; Silver &rarr; Gold)** pattern to ensure reliable data lineage, robust quality enforcement, and low-latency analytical serving.
+The platform runs in **Dual-Mode** from a single codebase:
+1. **Local Docker Mode (Enterprise Lakehouse Demo):** Full containerized stack with Kafka (KRaft), RustFS S3 (`boto3`, replacing archived MinIO), Apache Airflow (LocalExecutor), PostgreSQL, dbt, and FastAPI + Map4D.
+2. **Cloud 24/7 Serverless Mode (Zero-Cost Production):** GitHub Actions scheduled runner (`scripts/run_cloud_pipeline.py`) ingesting directly to **Cloudflare R2** (`--direct-s3`), transforming to Silver Parquet, loading **Neon Serverless Postgres** with 7-day detail retention, running `dbt`, and serving via **Render** (or Hugging Face Spaces).
 
 ```mermaid
 flowchart LR
-    subgraph INGESTION["1. Ingestion Layer"]
-        API["TomTom Traffic API<br/>(City-wide Bounding Box)"] -->|"Scheduled Polling<br/>(5-min interval)"| COL["Python Collectors<br/>(Backoff Retry & Audit)"]
+    API["TomTom Traffic API<br/>(Incidents 3 Tier-1 + Flow 12 pts)"]
+
+    subgraph LOCAL["Mode 1: Local Docker (Enterprise Lakehouse)"]
+        LC["Collectors"] --> K["Kafka (KRaft)"]
+        K --> KB["kafka_to_bronze.py"]
+        KB --> RFS["RustFS S3 (boto3)"]
+        AF["Airflow Scheduler"] -.-> KB
+        RFS --> LS["Pandas / PyArrow Silver"]
+        LS --> LPG["Local PostgreSQL + dbt"]
     end
 
-    subgraph BUFFER["2. Durable Batch Buffer (Kafka)"]
-        COL -->|"Raw Payload + Metadata"| KAFKA[("Kafka Topic<br/>48-hour Retention")]
-        KAFKA -->|"Airflow batch consumer<br/>commit after Bronze upload"| BRONZE
+    subgraph CLOUD["Mode 2: Cloud 24/7 Serverless (0 VND)"]
+        GHA["GitHub Actions Cron<br/>(scripts/run_cloud_pipeline.py)"] --> CC["Collectors (--direct-s3)"]
+        CC --> R2["Cloudflare R2<br/>(Bronze JSON + Silver Parquet)"]
+        R2 --> CS["Pandas / PyArrow + Loaders<br/>(+ 7-Day Rolling Retention)"]
+        CS --> NEON["Neon Postgres + dbt Gold"]
+        NEON --> WEB["FastAPI + Map4D v2.4<br/>(Render / HF Spaces)"]
     end
 
-    subgraph LAKEHOUSE["3. Lakehouse Storage (MinIO S3)"]
-        BRONZE -->|"Clean, Cast, Deduplicate<br/>Partition by dt"| SPARK["PySpark / PyArrow<br/>Batch Processor"]
-        SPARK -->|"Snappy Parquet"| SILVER[("Silver Bucket<br/>(Curated Incident Parquet)")]
-    end
-
-    subgraph WAREHOUSE["4. Data Warehouse & Marts (PostgreSQL)"]
-        SILVER -->|"Idempotent Upsert<br/>ON CONFLICT DO NOTHING"| STG[("stg_traffic_incidents<br/>(Snapshot Stage)")]
-        STG -->|"dbt build & test"| DBT{"dbt Transformations<br/>(Star Schema)"}
-        DBT --> DIM["dim_incident_type<br/>(SCD / Reference)"]
-        DBT --> FACT["fact_traffic_incidents<br/>(Incremental Fact)"]
-        DBT --> AGG["agg_hourly_incident_summary<br/>(Hourly Heatmap Rollup)"]
-    end
-
-    subgraph SERVING["5. Serving & BI"]
-        FACT & AGG & DIM --> PBI["Power BI Dashboard<br/>(DirectQuery Live Maps & Trends)"]
-    end
-
-    style BRONZE fill:#cd7f32,stroke:#333,stroke-width:1px,color:#fff
-    style SILVER fill:#c0c0c0,stroke:#333,stroke-width:1px,color:#000
-    style GOLD fill:#ffd700,stroke:#333,stroke-width:1px,color:#000
-    style INGESTION fill:#f8f9fa,stroke:#e9ecef,stroke-width:1px
-    style LAKEHOUSE fill:#f1f3f5,stroke:#dee2e6,stroke-width:1px
-    style WAREHOUSE fill:#f8f9fa,stroke:#e9ecef,stroke-width:1px
-    style SERVING fill:#f1f3f5,stroke:#dee2e6,stroke-width:1px
+    API --> LC
+    API --> CC
 ```
 
----
-
-## 🌟 Key Features
-
-- **City-wide Dynamic Spatial Ingestion**: Uses geospatial bounding boxes (`bbox`) to capture 100% of incidents across urban Hanoi rather than relying on sparse point sampling.
-- **Resilient Ingestion Pipeline**: Exponential backoff retry mechanism with graceful HTTP 429 quota handling and lineage audit tags (`ingestion_timestamp_utc`, `bbox_area`, `latency_ms`).
-- **Durable Batch Buffer**: Flow and incident collectors publish to Kafka; the Airflow consumer uploads to MinIO Bronze before committing offsets. Failed Bronze writes leave offsets uncommitted for replay; deterministic object names make replay idempotent.
-- **Medallion Lakehouse Processing**:
-  - **Bronze**: Raw JSON batches persisted to MinIO after Kafka delivery; the 48-hour broker buffer supports replay while messages remain retained.
-  - **Silver**: Cleansed, timezone-localized (`Asia/Ho_Chi_Minh`), flattened, and deduplicated Parquet partitions with automated compaction defense against small-file sprawl.
-  - **Gold**: Kimball-modeled relational Data Marts with strict schema testing (`unique`, `not_null`, `accepted_values`).
-- **Fully Automated Orchestration**: Managed by **Apache Airflow 2.8** running containerized DAGs on a 5-minute recurring schedule.
-- **Enterprise BI Readiness**: Ready for DirectQuery connections with spatial coordinates (`latitude`, `longitude`), congestion queues (`length_km`), delay metrics (`delay_minutes`), and corridor spans (`road_from`, `road_to`).
+| Layer | Local Docker Mode | Cloud 24/7 Serverless Mode |
+| :--- | :--- | :--- |
+| **Ingestion** | `multi_city_collector.py` & `tomtom_collector.py` -> Kafka | Direct-S3 mode (`--direct-s3`) without Kafka |
+| **Orchestration** | Apache Airflow 2.8 (`dag_traffic_pipeline.py`) | GitHub Actions Cron + DB-watermark `run_cloud_pipeline.py` |
+| **Object Storage (Bronze/Silver)** | **RustFS** (`rustfs/rustfs`, `boto3` S3 API) | **Cloudflare R2** (10 GB Free, $0 egress) |
+| **Processing** | Pandas & PyArrow Snappy Parquet | Pandas & PyArrow Snappy Parquet |
+| **Warehouse & Marts** | PostgreSQL 15 + `dbt-postgres` | **Neon Postgres** (SSL + 7-day retention) + `dbt-postgres` |
+| **Serving & GIS UI** | FastAPI + Map4D Web SDK v2.4 (`localhost:8000`) | Render Web Service (`web/Dockerfile`) / Hugging Face Spaces |
 
 ---
 
-## 🗂️ Repository Structure
+## Key Features
+
+- **10 Monitored Vietnamese Cities ([`config/cities_config.json`](config/cities_config.json)):**
+  - **Tier 1 (Automated 24/7 Polling):** Hà Nội (`HAN`), TP. Hồ Chí Minh (`SGN`), Đà Nẵng (`DAD`).
+  - **Tier 2 (On-Demand Cached Polling):** Hải Phòng (`HPH`), Cần Thơ (`CTO`), Bình Dương (`BDG`), Đồng Nai (`DNI`), Khánh Hòa (`KHA`), Huế (`HUE`), Quảng Ninh (`QNI`) via [`web/on_demand.py`](web/on_demand.py) with singleflight locking, TTL cache (`ON_DEMAND_CACHE_TTL_MINUTES=10`), and Postgres-backed daily quota guard (`ON_DEMAND_DAILY_LIMIT=300`).
+- **Vietnam Map Sovereignty Compliance:** Built with **Map4D Web SDK v2.4** (`api.map4d.vn`), accurately displaying Biển Đông, Quần đảo Hoàng Sa, and Quần đảo Trường Sa. Keys are supplied via `/api/map-config` from environment variables and domain-restricted in the Map4D console.
+- **Vietnamese GIS Dashboard & Analytics ([`web/server.py`](web/server.py), [`web/static/app.js`](web/static/app.js)):**
+  - Vietnamese-localized incident categories, severity badges, smooth camera focus animations, `Escape` popup close, and a **Data Staleness Badge** (`> 20 min` warning).
+  - Composite `/api/dashboard` endpoint (single round-trip) and `/api/trends` powering the **24h Hourly Trends** & **Multi-City Comparison** analytics tab.
+  - GZip response compression, masked HTTP 500 errors, non-root `web/Dockerfile`, and split `/api/health` (zero-DB liveness) vs `/api/health/db` (readiness).
+- **Quota, Jitter & Pool Resilience:**
+  - **Day/Night Adaptive Quota:** Incidents every 5m day / 30m night + Flow every 15m day / 30m night = **`1,746` TomTom req/day** (well under the `2,500 req/day` free limit, reserving headroom for Tier-2 on-demand lookups).
+  - **Jitter-Proof Cloud Scheduling:** [`scripts/run_cloud_pipeline.py`](scripts/run_cloud_pipeline.py) uses PostgreSQL watermarks (`pipeline_maintenance_log`) so GitHub Actions cron jitter never skips 15-minute Flow runs or daily `prune_old_snapshots.py` retention.
+  - **Neon Pool Auto-Recovery:** [`web/database.py`](web/database.py) configures TCP keepalives and automatically rolls back, closes stale SSL sockets, and retries once after Neon auto-suspend wakeups.
+- **Automated Test Suite:** `59+` unit tests (`pytest`) covering S3 storage adapter, Kafka-to-Bronze, Silver batch reads, Day/Night & watermark scheduling, FastAPI endpoints, pool retry, and quota guards.
+
+---
+
+## Repository Structure
 
 ```text
 .
-├── airflow/
-│   └── dags/
-│       └── dag_traffic_pipeline.py      # Automated Airflow ELT pipeline DAG
+├── .github/workflows/
+│   └── cloud_pipeline.yml              # GitHub Actions 24/7 serverless cron workflow
+├── airflow/dags/
+│   ├── dag_traffic_pipeline.py         # Local Airflow DAG (Kafka -> RustFS -> Postgres -> dbt)
+│   └── schedule_utils.py               # Day/Night adaptive quota helpers
 ├── collector/
-│   ├── hanoi_incident_collector.py      # City-wide incident ingestion (Bounding Box)
-│   └── tomtom_collector.py              # Corridors flow segment collector
+│   ├── multi_city_collector.py         # Tier-1 incident collector (Kafka & --direct-s3)
+│   ├── tomtom_collector.py             # Hanoi corridor flow collector (Kafka & --direct-s3)
+│   └── kafka_producer.py               # Kafka batch publisher
 ├── config/
-│   ├── hanoi_area_config.json           # Geospatial bounding box definitions
-│   └── hanoi_corridors.json             # Key monitored transit corridors
+│   ├── cities_config.json              # 10 Vietnamese cities (Tier 1 & Tier 2)
+│   ├── hanoi_corridors.json            # 5 corridors / 12 Hanoi flow monitoring points
+│   ├── constants.py                    # Shared TomTom incident category mappings
+│   ├── storage.py                      # Unified boto3 S3 adapter (RustFS / Cloudflare R2)
+│   ├── db_config.py                    # Postgres connection helper (DATABASE_URL / SSL)
+│   └── sync_cities.py                  # Bbox validation & stg_cities synchronization
 ├── dbt/
-│   ├── dbt_project.yml                  # dbt platform configuration
-│   ├── profiles.yml                     # Environment-driven connection profiles
+│   ├── dbt_project.yml & profiles.yml
 │   └── models/
-│       ├── schema.yml                   # Automated data quality test suites
-│       ├── sources.yml                  # Staging source definitions
-│       ├── dim_incident_type.sql        # Standardized incident dimension table
-│       ├── fact_traffic_incidents.sql   # Incremental fact table for road events
-│       └── agg_hourly_incident_summary.sql # Spatial-temporal hourly aggregation
-├── docker/
-│   └── docker-compose.yml               # Multi-service stack (Postgres, MinIO, Kafka, Airflow)
-├── spark/
-│   └── jobs/
-│       ├── bronze_to_silver_incidents.py # Bronze -> Silver Parquet transformation job
-│       └── load_incidents_to_postgres.py # Silver -> PostgreSQL idempotent loader
-├── docs/                                # Technical specs and architectural docs
-├── .env.example                         # Environment variable template
-├── requirements.txt                     # Python dependencies
-└── README.md
+│       ├── dim_city.sql, dim_corridor.sql, dim_incident_type.sql
+│       ├── fact_traffic_incidents.sql  # Incremental incident snapshots (2h lookback)
+│       ├── agg_hourly_incident_summary.sql
+│       ├── fact_traffic_flow_15min.sql
+│       ├── fact_hourly_traffic_summary.sql
+│       ├── sources.yml & schema.yml    # dbt data quality tests
+├── deploy/huggingface/README.md        # Hugging Face Spaces Docker deployment template
+├── docker/docker-compose.yml           # Postgres, RustFS, Kafka, Airflow, Web App
+├── docs/CLOUD_DEPLOYMENT_GUIDE.md      # Step-by-step 0 VND Cloud deployment guide
+├── scripts/run_cloud_pipeline.py       # Serverless Cloud orchestrator CLI
+├── spark/jobs/
+│   ├── kafka_to_bronze.py              # Kafka consumer -> S3 Bronze JSON
+│   ├── bronze_to_silver.py             # Flow Bronze JSON -> Silver Parquet
+│   ├── bronze_to_silver_incidents.py   # Incidents Bronze JSON -> Silver Parquet
+│   ├── load_incidents_to_postgres.py   # Idempotent Silver -> stg_traffic_incidents
+│   ├── load_to_postgres.py             # Idempotent Silver -> stg_traffic_flow
+│   └── prune_old_snapshots.py          # 7-day rolling retention (keeps Gold aggregates)
+├── tests/                              # pytest test suite (59+ tests)
+├── web/
+│   ├── Dockerfile & requirements-web.txt
+│   ├── server.py, database.py, on_demand.py
+│   ├── templates/index.html
+│   └── static/app.js
+├── .env.example
+├── render.yaml                         # Render Blueprint for Web Service
+├── requirements.txt
+└── requirements-cloud.txt
 ```
 
 ---
 
-## 📊 Data Model & Analytics Schema
-
-The Gold Layer is organized in a dimensional schema optimized for analytical query performance:
-
-```
-                      ┌────────────────────────┐
-                      │   dim_incident_type    │
-                      ├────────────────────────┤
-                      │ PK incident_type (INT) │
-                      │    type_label (VARCHAR)│
-                      │    type_group (VARCHAR)│
-                      └───────────┬────────────┘
-                                  │ 1
-                                  │
-                                  │ *
-┌─────────────────────────────┐   │   ┌────────────────────────────────┐
-│ agg_hourly_incident_summary │   └───┤      fact_traffic_incidents    │
-├─────────────────────────────┤       ├────────────────────────────────┤
-│ PK date_key (DATE)          │       │ PK fact_id (MD5 HASH)          │
-│ PK hour_key (INT)           │       │    incident_id (VARCHAR)       │
-│    day_of_week (INT)        │       │ FK incident_type (INT)         │
-│ FK incident_type (INT)      │       │    magnitude (INT)             │
-│    type_label (VARCHAR)     │       │    delay_seconds (INT)         │
-│    total_incidents (INT)    │       │    delay_minutes (FLOAT)       │
-│    avg_delay_minutes (FLOAT)│       │    length_km (FLOAT)           │
-│    total_delay_minutes      │       │    road_from (TEXT)            │
-│    avg_length_km (FLOAT)    │       │    road_to (TEXT)              │
-│    total_length_km          │       │    longitude (FLOAT)           │
-└─────────────────────────────┘       │    latitude (FLOAT)            │
-                                      │    fetched_at_utc (TIMESTAMPTZ)│
-                                      │    fetched_at_vn (TIMESTAMPTZ) │
-                                      │    date_key (DATE)             │
-                                      │    hour_key (INT)              │
-                                      └────────────────────────────────┘
-```
-
----
-
-## 🚀 Quick Start Guide
+## Quick Start (Local Docker Mode)
 
 ### 1. Prerequisites
-- [Docker Engine & Docker Compose](https://docs.docker.com/get-docker/) (v24.0+)
-- Python 3.10+ (for local scripts/debugging)
-- A free [TomTom Developer Account](https://developer.tomtom.com/) (API Key)
+- Docker Engine & Docker Compose v24+
+- Python 3.10+ (for local development & running `pytest`)
+- API Keys: [TomTom Developer](https://developer.tomtom.com/) (`TOMTOM_API_KEY`) and [Map4D](https://map4d.vn/) (`MAP4D_API_KEY`)
 
-### 2. Environment Configuration
-Clone the repository and copy the environment template:
+### 2. Configure Root `.env`
 ```bash
 git clone https://github.com/Bui-Tien-Dat-2808/Data-Platform-Collect-and-Analyze-Traffic-Data.git
 cd Data-Platform-Collect-and-Analyze-Traffic-Data
-
-# Copy sample configuration
 cp .env.example .env
 ```
-Populate `.env` with your secure credentials:
-```env
-# TomTom Credentials
-TOMTOM_API_KEY=your_actual_tomtom_api_key_here
+Fill in your credentials in `.env` (never commit `.env` to Git; keep strong unique passwords and your `TOMTOM_API_KEY` / `MAP4D_API_KEY`).
 
-# PostgreSQL Serving Warehouse
-POSTGRES_HOST=localhost
-POSTGRES_PORT=5433
-POSTGRES_DB=traffic_dw
-POSTGRES_USER=postgres
-# Use a strong URL-safe value; Compose embeds it in Airflow's SQLAlchemy URL.
-POSTGRES_PASSWORD=replace_with_strong_url_safe_postgres_password
-
-# MinIO Object Storage
-MINIO_ENDPOINT=http://localhost:9000
-MINIO_ACCESS_KEY=replace_with_unique_minio_username
-MINIO_SECRET_KEY=replace_with_strong_minio_password
-MINIO_BUCKET_BRONZE=lakehouse-bronze
-MINIO_BUCKET_SILVER=lakehouse-silver
-
-# Airflow (use unique generated values; never use defaults in deployment)
-AIRFLOW_ADMIN_PASSWORD=replace_with_strong_airflow_admin_password
-AIRFLOW_SECRET_KEY=replace_with_a_unique_secret_key
-AIRFLOW_FERNET_KEY=replace_with_a_valid_fernet_key
-STRICT_OBJECT_STORAGE=true
-
-# Optional comma-separated browser origins; empty keeps same-origin access only
-CORS_ALLOW_ORIGINS=
-```
-
-### 3. Launch Infrastructure & Orchestration Stack
-Start the containerized environment (PostgreSQL, MinIO, Kafka, Airflow Webserver, Airflow Scheduler):
+### 3. Start Containers
 ```bash
-docker compose --env-file .env -f docker/docker-compose.yml up -d
+docker compose --env-file .env -f docker/docker-compose.yml up -d --build
 ```
 
-Verify service status:
-```bash
-docker compose --env-file .env -f docker/docker-compose.yml ps
-```
-
-| Service | Access URL | Credentials |
+| Service | Local URL | Purpose |
 | :--- | :--- | :--- |
-| **Airflow Web UI** | `http://localhost:8080` | `admin` / value of `AIRFLOW_ADMIN_PASSWORD` |
-| **MinIO Console** | `http://localhost:9001` | Defined in `.env` |
-| **PostgreSQL** | `localhost:5433` (DB: `traffic_dw`) | Defined in `.env` |
-| **Kafka Broker** | `localhost:9092` | — |
+| **Web GIS Dashboard** | `http://localhost:8000` | Map4D real-time traffic map, KPIs & 24h Trends |
+| **Apache Airflow UI** | `http://localhost:8080` | DAG `traffic_data_platform_pipeline` monitoring |
+| **RustFS S3 Console** | `http://localhost:9001` | Inspect `lakehouse-bronze` & `lakehouse-silver` |
+| **RustFS S3 API** | `http://localhost:9000` | S3-compatible endpoint (`/health/ready`) |
+| **PostgreSQL** | `localhost:5433` (`traffic_dw`) | Serving Warehouse & Gold marts |
 
-For an existing Airflow metadata database, changing `AIRFLOW_ADMIN_PASSWORD` does not rotate the password of an already-created user. Rotate that password in Airflow before exposing the UI publicly.
+### 4. Run Automated Tests
+```bash
+python -m pytest -q tests/
+node --check web/static/app.js
+```
 
----
-
-## ⚡ Pipeline Execution & Monitoring
-
-The system is configured to execute every 5 minutes via Apache Airflow.
-
-1. Open the **Airflow Web UI** at `http://localhost:8080`.
-2. Locate the DAG: `traffic_data_platform_pipeline`.
-3. Toggle the DAG **ON** to enable automated scheduled execution, or trigger it on demand using the **Trigger DAG** (▶) button.
-4. Track task lifecycle in the **Graph View**:
-   - Collectors publish batches: `publish_multi_city_incidents_to_kafka` and `publish_traffic_flow_to_kafka`.
-   - `drain_kafka_batches_to_bronze` persists both payload types to MinIO and commits their Kafka offsets only after successful upload.
-   - Incident branch: `silver_clean_and_transform_incidents` reads the latest complete multi-city Bronze batch from MinIO, then `load_incidents_silver_to_postgres` loads staging.
-   - Flow branch: `silver_clean_traffic_flow` reads the latest Flow Bronze batch from MinIO, then `load_flow_silver_to_postgres` loads staging.
-   - After both branches finish, `dbt_run_gold_models` builds incident and Flow models, then `dbt_test_gold_models` runs their data quality tests.
-
-Kafka data is kept in the named `kafka_data` volume with a 48-hour broker retention window. Its host port is bound to localhost; Compose services communicate over the internal `kafka:29092` listener. The single-broker configuration is intended for this project/demo deployment, not as a highly available Kafka cluster.
+### 5. Deploy 24/7 on Cloud (0 VND)
+Follow the complete step-by-step walkthrough in [docs/CLOUD_DEPLOYMENT_GUIDE.md](docs/CLOUD_DEPLOYMENT_GUIDE.md) to set up **Cloudflare R2**, **Neon Postgres**, **GitHub Actions**, and **Render / Hugging Face Spaces**.
 
 ---
 
-## 📈 Power BI Integration
+## License
 
-Connect Power BI Desktop directly to the PostgreSQL serving database:
-- **Server**: `localhost:5433`
-- **Database**: `traffic_dw`
-- **Data Connectivity Mode**: `DirectQuery` (recommended for real-time traffic updates)
-
-### Recommended Visuals:
-- **Spatial Heatmap / Azure Map**: Plot `latitude` and `longitude` from `fact_traffic_incidents` with bubble sizes weighted by `delay_minutes` or `length_km`.
-- **Hourly Congestion Profile**: Line chart from `agg_hourly_incident_summary` plotting `hour_key` against `avg_delay_minutes` split by `day_of_week`.
-- **Top Bottlenecks Table**: Ranking `road_from` &rarr; `road_to` corridors by total cumulative delay and event count.
-- **Incident Categorization**: Donut chart filtered by `dim_incident_type.type_label` (Traffic Jam, Road Works, Accident, Closure).
-
----
-
-## 🛡️ Security & Operational Best Practices
-
-- **No Default Credentials**: Required credentials are supplied through the ignored `.env` file and are not committed. Docker secrets are not configured in this Compose setup.
-- **Idempotency by Design**: Upserts and deduplication are enforced at both Silver (`PyArrow` Parquet deduplication) and Staging (`ON CONFLICT DO NOTHING`) layers, preventing data inflation on pipeline reruns.
-- **Data Integrity Tests**: Integrated `dbt test` assertions execute within every Airflow cycle to fail-fast on anomalies or schema violations.
-
----
-
-## 📄 License
 This project is released under the [MIT License](LICENSE).

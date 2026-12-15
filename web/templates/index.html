@@ -153,6 +153,8 @@
 
     .status-pill[data-state="loading"] { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
     .status-pill[data-state="loading"] .status-dot { background: #2563eb; }
+    .status-pill[data-state="stale"] { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+    .status-pill[data-state="stale"] .status-dot { background: #d97706; }
     .status-pill[data-state="error"] { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
     .status-pill[data-state="error"] .status-dot { background: #dc2626; }
     .refresh-countdown { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -171,6 +173,7 @@
       cursor: pointer;
       font-size: 13px;
       font-weight: 700;
+      white-space: nowrap;
       transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
     }
 
@@ -196,14 +199,44 @@
 
     .page-intro {
       display: flex;
+      flex-wrap: wrap;
       align-items: flex-end;
       justify-content: space-between;
-      gap: 20px;
+      gap: 14px 20px;
       margin-bottom: 18px;
     }
 
     .page-intro h2 { margin: 0; font-size: clamp(22px, 2.4vw, 30px); line-height: 1.2; letter-spacing: -.025em; }
     .page-intro p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+    .view-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 4px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: 0 2px 8px rgb(15 23 42 / 4%);
+    }
+    .view-tab {
+      min-height: 36px;
+      padding: 0 14px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 650;
+      white-space: nowrap;
+      transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+    }
+    .view-tab:hover { color: var(--ink); background: var(--surface-muted); }
+    .view-tab[aria-selected="true"] {
+      background: var(--brand);
+      color: #fff;
+      box-shadow: 0 2px 6px rgb(30 64 175 / 22%);
+    }
     .map-heading-copy { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
     .map-heading-title { display: flex; min-width: 0; flex: 0 0 auto; align-items: baseline; gap: 7px; }
     .map-city { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -250,7 +283,8 @@
     .kpi-label { display: block; color: var(--muted); font-size: 12px; font-weight: 650; }
     .kpi-value { display: inline-block; margin-top: 5px; font-size: clamp(22px, 2vw, 28px); font-weight: 750; line-height: 1.1; font-variant-numeric: tabular-nums; transition: opacity 180ms ease; }
     .kpi-card[data-loading="true"] .kpi-value { opacity: 0.55; }
-    .kpi-unit { margin-left: 5px; color: var(--muted); font-size: 12px; }
+    .kpi-unit { margin-left: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    #kpiDate { display: inline-block; }
     .kpi-icon {
       display: grid;
       width: 42px;
@@ -355,7 +389,7 @@
     .legend-row span:last-child { min-width: 0; }
     .legend-line { width: 16px; height: 4px; flex: 0 0 auto; border-radius: 99px; }
     .legend-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; }
-    .legend-gradient { width: 34px; height: 6px; flex: 0 0 auto; border-radius: 99px; background: linear-gradient(90deg, #10ac84, #ffc312, #f97316, #880000); }
+    .legend-gradient { width: 34px; height: 6px; flex: 0 0 auto; border-radius: 99px; background: linear-gradient(90deg, #10ac84, #f97316, #ea2027, #880000); }
 
     .sidebar { display: grid; min-height: 640px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, .95fr) minmax(0, 1.05fr); gap: 16px; }
     .chart-stack { display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(190px, 1fr) auto; gap: 12px; }
@@ -427,12 +461,12 @@
 
     .incident-button:hover { border-color: #93b4f5; background: #f8fbff; }
     .incident-button[aria-pressed="true"] { border-color: #3b82f6; background: #eff6ff; box-shadow: 0 0 0 2px rgb(59 130 246 / 12%); }
-    .incident-main { display: flex; min-width: 0; align-items: flex-start; gap: 10px; }
+    .incident-main { display: flex; flex: 1; min-width: 0; align-items: flex-start; gap: 10px; }
     .incident-rank { display: grid; width: 25px; height: 25px; flex: 0 0 auto; place-items: center; border-radius: 8px; background: #f1f5f9; color: #334155; font-size: 11px; font-weight: 750; }
-    .incident-copy { min-width: 0; }
+    .incident-copy { flex: 1; min-width: 0; }
     .incident-road { display: block; overflow: hidden; color: #1e293b; font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-    .incident-meta { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
-    .incident-delay { flex: 0 0 auto; padding: 4px 7px; border-radius: 8px; background: #fff1f2; color: #9f1239; font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; }
+    .incident-meta { display: block; overflow: hidden; margin-top: 3px; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .incident-delay { flex: 0 0 auto; padding: 4px 7px; border-radius: 8px; background: #fff1f2; color: #9f1239; font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
     @keyframes shimmerSweep {
       0% { background-position: 200% 0; }
       100% { background-position: -200% 0; }
@@ -696,9 +730,53 @@
       .legend-panel-body { gap: 5px; padding: 8px 10px; font-size: 10.5px; }
     }
 
+    .analytics-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr);
+      gap: 16px;
+      min-height: 520px;
+      flex: 1;
+    }
+    .analytics-grid[hidden], .content-grid[hidden] { display: none !important; }
+    .analytics-card { display: flex; min-height: 0; flex-direction: column; }
+    .analytics-body { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 12px; padding: 14px 18px 18px; }
+    .trend-chart-wrap { position: relative; flex: 1; min-height: 300px; }
+    .comparison-chart-wrap { position: relative; height: 220px; flex: 0 0 auto; }
+    .comparison-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; overflow-y: auto; flex: 1; min-height: 0; }
+    .comparison-row-btn {
+      display: flex;
+      width: 100%;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fff;
+      color: var(--ink);
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 160ms ease, background-color 160ms ease;
+    }
+    .comparison-row-btn:hover { border-color: #93b4f5; background: #f8fbff; }
+    .comparison-row-btn[aria-current="true"] { border-color: var(--brand); background: #eff6ff; }
+    .comparison-city { font-size: 13px; font-weight: 700; min-width: 0; }
+    .comparison-meta { font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .comparison-count { font-size: 12px; font-weight: 750; color: var(--brand); background: var(--brand-soft); padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+    .analytics-empty { display: grid; place-items: center; min-height: 180px; color: var(--muted); font-size: 13px; text-align: center; }
+    .analytics-empty[hidden] { display: none !important; }
+
     @media (min-width: 1024px) and (min-height: 680px) and (pointer: coarse) {
       .filter-chip { min-height: 44px; }
       .incident-button { min-height: 52px; }
+    }
+
+    @media (max-width: 1080px) {
+      body { height: auto; min-height: 100vh; overflow: auto; }
+      .topbar { height: auto; min-height: 58px; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 10px clamp(16px, 3vw, 28px); }
+      .topbar-controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+      .dashboard { height: auto; overflow: visible; }
+      .analytics-grid { grid-template-columns: minmax(0, 1fr); }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -754,6 +832,10 @@
         <h2 id="pageTitle">Tình hình giao thông</h2>
         <p>Theo dõi sự cố mới nhất, mức độ ùn tắc và các tuyến đường cần chú ý.</p>
       </div>
+      <div class="view-tabs" role="tablist" aria-label="Chế độ hiển thị">
+        <button id="tabLiveMap" class="view-tab" type="button" role="tab" aria-selected="true" aria-controls="liveMapView">Bản đồ trực tiếp</button>
+        <button id="tabAnalytics" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="analyticsView">Xu hướng 24h &amp; So sánh</button>
+      </div>
     </section>
 
     <section class="kpi-grid" aria-label="Chỉ số giao thông hiện tại">
@@ -796,7 +878,7 @@
       </article>
     </section>
 
-    <div class="content-grid">
+    <div id="liveMapView" class="content-grid">
       <section class="panel map-panel" aria-labelledby="mapHeading">
         <div class="panel-heading">
           <div class="map-heading-copy">
@@ -882,9 +964,45 @@
         </section>
       </aside>
     </div>
+
+    <section id="analyticsView" class="analytics-grid" hidden aria-label="Xu hướng 24 giờ và so sánh đa đô thị">
+      <section class="panel analytics-card" aria-labelledby="hourlyTrendHeading">
+        <div class="panel-heading">
+          <div>
+            <div class="map-heading-title">
+              <h3 id="hourlyTrendHeading">Xu hướng ùn tắc 24 giờ qua</h3>
+              <span id="trendCityName" class="map-city"></span>
+            </div>
+            <p>Số lượng sự cố và độ trễ trung bình theo từng giờ (giờ Việt Nam).</p>
+          </div>
+        </div>
+        <div class="analytics-body">
+          <div class="trend-chart-wrap">
+            <canvas id="hourlyTrendChart" role="img" aria-label="Biểu đồ xu hướng ùn tắc 24 giờ qua"></canvas>
+            <div id="hourlyTrendEmpty" class="analytics-empty" hidden>Chưa có dữ liệu tổng hợp theo giờ cho thành phố này.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel analytics-card" aria-labelledby="cityComparisonHeading">
+        <div class="panel-heading">
+          <div>
+            <h3 id="cityComparisonHeading">So sánh đa đô thị hiện tại</h3>
+            <p>Nhấp vào một đô thị để chuyển nhanh sang bản đồ trực tiếp.</p>
+          </div>
+        </div>
+        <div class="analytics-body">
+          <div class="comparison-chart-wrap">
+            <canvas id="cityComparisonChart" role="img" aria-label="Biểu đồ so sánh số sự cố giữa các đô thị"></canvas>
+          </div>
+          <ul id="cityComparisonList" class="comparison-list" aria-label="Xếp hạng đô thị theo số sự cố"></ul>
+          <div id="cityComparisonEmpty" class="analytics-empty" hidden>Chưa có dữ liệu so sánh giữa các đô thị.</div>
+        </div>
+      </section>
+    </section>
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script type="module" src="/static/app.js?v=8.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script type="module" src="/static/app.js?v=8.1"></script>
 </body>
 </html>
