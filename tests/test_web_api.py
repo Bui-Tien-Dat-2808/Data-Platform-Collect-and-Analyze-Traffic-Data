@@ -296,6 +296,73 @@ class WebApiTests(unittest.TestCase):
                 response = self.client.get(f"/api/trends?city_id=HAN&hours={bad_hours}")
                 self.assertEqual(response.status_code, 422)
 
+    def test_dashboard_and_trends_support_all_nationwide_mode(self):
+        sample_kpi = {"total_incidents": 612}
+        sample_incidents = [{"incident_id": "inc-1", "city_id": "HAN", "city_name": "Hà Nội"}]
+        sample_dist = [{"type_label": "Ùn tắc", "incident_count": 612}]
+        sample_hourly = [{"date_key": "2026-12-15", "hour_key": 17, "hour_label": "17:00", "total_incidents": 300}]
+        sample_cmp = [{"city_id": "SGN", "city_name": "TP. Hồ Chí Minh", "total_incidents": 335}]
+
+        with patch.object(server, "ensure_city_fresh") as mock_fresh, \
+                patch.object(server, "get_live_city_kpi", return_value=sample_kpi) as mock_kpi, \
+                patch.object(server, "get_live_city_incidents", return_value=sample_incidents) as mock_inc, \
+                patch.object(server, "get_incident_type_distribution", return_value=sample_dist) as mock_dist:
+            dash_resp = self.client.get("/api/dashboard?city_id=all")
+
+        mock_fresh.assert_called_once_with("ALL")
+        mock_kpi.assert_called_once_with("ALL")
+        mock_inc.assert_called_once_with("ALL")
+        mock_dist.assert_called_once_with("ALL")
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertEqual(dash_resp.json()["city_id"], "ALL")
+
+        with patch.object(server, "get_city_hourly_trends", return_value=sample_hourly) as mock_hourly, \
+                patch.object(server, "get_multi_city_comparison", return_value=sample_cmp):
+            trends_resp = self.client.get("/api/trends?city_id=ALL&hours=24")
+
+        mock_hourly.assert_called_once_with("ALL", hours=24)
+        self.assertEqual(trends_resp.status_code, 200)
+        self.assertEqual(trends_resp.json()["city_id"], "ALL")
+
+    def test_traffic_tile_proxy_caches_vietnam_tile_and_guards_bounds(self):
+        with server._tile_cache_lock:
+            server._tile_cache.clear()
+
+        mock_resp = MagicMock(status_code=200, content=b"\x89PNG_FAKE_TILE")
+        with patch.dict(os.environ, {"TOMTOM_API_KEY": "dummy-tomtom-key"}, clear=False), \
+                patch("web.server.requests.get", return_value=mock_resp) as mock_get:
+            first = self.client.get("/api/traffic-tiles/12/3252/1802.png")
+            second = self.client.get("/api/traffic-tiles/12/3252/1802.png")
+
+        mock_get.assert_called_once()
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.headers.get("content-type"), "image/png")
+        self.assertEqual(first.content, b"\x89PNG_FAKE_TILE")
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.content, b"\x89PNG_FAKE_TILE")
+
+        with patch("web.server.requests.get") as mock_out_get:
+            outside = self.client.get("/api/traffic-tiles/12/0/0.png")
+
+        mock_out_get.assert_not_called()
+        self.assertEqual(outside.status_code, 200)
+        self.assertEqual(outside.headers.get("content-type"), "image/png")
+        self.assertEqual(outside.content, server.TRANSPARENT_1X1_PNG)
+
+        self.assertEqual(self.client.get("/api/traffic-tiles/3/0/0.png").status_code, 422)
+        self.assertEqual(self.client.get("/api/traffic-tiles/19/0/0.png").status_code, 422)
+        self.assertEqual(self.client.get("/api/traffic-tiles/5/99/0.png").status_code, 400)
+
+    def test_index_html_streamlined_ui_and_v82_assets(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        self.assertIn("/static/app.js?v=8.2", html)
+        self.assertIn("btnToggleFlow", html)
+        self.assertIn("tabAnalytics", html)
+        for removed_id in ('id="dataStatus"', 'id="refreshTimer"', 'id="btnRefresh"', 'id="kpiTime"'):
+            self.assertNotIn(removed_id, html)
+
     def test_security_headers_attached_to_responses(self):
         response = self.client.get("/api/health")
         self.assertEqual(response.headers.get("x-content-type-options"), "nosniff")

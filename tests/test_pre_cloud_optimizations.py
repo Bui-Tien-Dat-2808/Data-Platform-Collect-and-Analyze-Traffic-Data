@@ -14,13 +14,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 class CitiesCatalogTests(unittest.TestCase):
     def test_all_cities_have_valid_tiers_and_bboxes_under_tomtom_limit(self):
         cities = load_and_validate_cities(PROJECT_ROOT / "config" / "cities_config.json")
-        self.assertGreaterEqual(len(cities), 10)
+        self.assertEqual(len(cities), 34)
 
         tier1 = [c["city_id"] for c in cities if c["tier"] == 1]
         tier2 = [c["city_id"] for c in cities if c["tier"] == 2]
-        self.assertEqual(tier1, ["HAN", "SGN", "DAD"])
+        self.assertEqual(set(tier1), {"HAN", "SGN", "DAD"})
+        self.assertEqual(len(tier2), 31)
         self.assertIn("HPH", tier2)
         self.assertIn("CTO", tier2)
+
+        valid_regions = {"Miền Bắc", "Miền Trung", "Miền Nam"}
+        for city in cities:
+            self.assertIn(city["region"], valid_regions)
 
         raw = json.loads((PROJECT_ROOT / "config" / "cities_config.json").read_text(encoding="utf-8"))
         for entry in raw:
@@ -32,12 +37,51 @@ class CitiesCatalogTests(unittest.TestCase):
 class OnDemandCacheTests(unittest.TestCase):
     def setUp(self):
         on_demand._last_checked_utc.clear()
+        on_demand._cities_cache = None
 
-    def test_tier1_and_unknown_cities_are_skipped(self):
-        res_han = on_demand.ensure_city_fresh("han")
+    def test_unknown_city_is_skipped(self):
         res_unknown = on_demand.ensure_city_fresh("XYZ")
-        self.assertEqual(res_han["action"], "skip")
         self.assertEqual(res_unknown["action"], "skip")
+        self.assertEqual(res_unknown["reason"], "unknown_city")
+
+    def test_tier1_fresh_uses_db_cache_without_tomtom(self):
+        recent = datetime.now(timezone.utc) - timedelta(minutes=5)
+        with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=recent), \
+                patch.object(on_demand, "_fetch_tomtom_incidents") as mock_fetch, \
+                patch.dict("os.environ", {"TIER1_STALE_FALLBACK_MINUTES": "15"}):
+            res = on_demand.ensure_city_fresh("han")
+
+        self.assertEqual(res["action"], "cache_hit")
+        self.assertEqual(res["source"], "db")
+        self.assertEqual(res["city_id"], "HAN")
+        mock_fetch.assert_not_called()
+
+    def test_tier1_stale_falls_back_to_live_fetch_without_tier2_quota(self):
+        stale = datetime.now(timezone.utc) - timedelta(minutes=20)
+        with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=stale), \
+                patch.object(on_demand, "_consume_daily_quota") as mock_quota, \
+                patch.object(on_demand, "_fetch_tomtom_incidents", return_value=[]) as mock_fetch, \
+                patch.object(on_demand, "_persist_snapshot", return_value=0) as mock_persist, \
+                patch.dict("os.environ", {"TOMTOM_API_KEY": "dummy-key", "TIER1_STALE_FALLBACK_MINUTES": "15"}):
+            res = on_demand.ensure_city_fresh("HAN")
+
+        self.assertEqual(res["action"], "fetched")
+        self.assertEqual(res["city_id"], "HAN")
+        mock_quota.assert_not_called()
+        mock_fetch.assert_called_once()
+        mock_persist.assert_called_once_with([])
+
+    def test_ensure_city_fresh_all_checks_tier1_cities(self):
+        recent = datetime.now(timezone.utc) - timedelta(minutes=3)
+        with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=recent), \
+                patch.object(on_demand, "_fetch_tomtom_incidents") as mock_fetch:
+            res = on_demand.ensure_city_fresh("all")
+
+        self.assertEqual(res["action"], "checked_all")
+        self.assertEqual(res["city_id"], "ALL")
+        self.assertEqual({item["city_id"] for item in res["results"]}, {"HAN", "DAD", "SGN"})
+        self.assertTrue(all(item["action"] == "cache_hit" for item in res["results"]))
+        mock_fetch.assert_not_called()
 
     def test_tier2_fetches_once_and_hits_memory_cache_for_0_incidents(self):
         with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=None), \

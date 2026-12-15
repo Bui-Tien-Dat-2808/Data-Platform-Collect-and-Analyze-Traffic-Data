@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CITIES_CONFIG_PATH = PROJECT_ROOT / "config" / "cities_config.json"
 load_dotenv(PROJECT_ROOT / ".env")
 
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
@@ -156,8 +157,78 @@ def check_db_health() -> bool:
             except Exception:
                 pass
 
+_INCIDENT_SELECT_COLUMNS = """
+    f.incident_id,
+    f.city_id,
+    f.city_name,
+    f.incident_type,
+    f.type_label,
+    f.magnitude,
+    f.delay_seconds,
+    f.delay_minutes,
+    f.length_km,
+    f.length_m,
+    f.road_from,
+    f.road_to,
+    f.description,
+    f.latitude,
+    f.longitude,
+    f.geometry_type,
+    f.geometry_coordinates,
+    TO_CHAR(f.fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI:SS') AS fetched_at_vn,
+    -- Color code & congestion level aligned with frontend Legend
+    CASE 
+        WHEN f.incident_type = 1 THEN 'accident'
+        WHEN f.incident_type IN (7, 8, 9) THEN 'closure'
+        WHEN f.delay_minutes >= 15.0 THEN 'standstill'
+        WHEN f.delay_minutes >= 5.0 OR f.magnitude >= 3 THEN 'severe'
+        WHEN f.delay_minutes >= 2.0 OR f.magnitude = 2 THEN 'moderate'
+        ELSE 'light'
+    END AS congestion_severity,
+    CASE 
+        WHEN f.incident_type = 1 THEN '#7434A4'
+        WHEN f.incident_type IN (7, 8, 9) THEN '#30336B'
+        WHEN f.delay_minutes >= 15.0 THEN '#880000'
+        WHEN f.delay_minutes >= 5.0 OR f.magnitude >= 3 THEN '#EA2027'
+        WHEN f.delay_minutes >= 2.0 OR f.magnitude = 2 THEN '#F97316'
+        ELSE '#10AC84'
+    END AS color_hex
+"""
+
+
+def _load_cities_catalog() -> List[Dict[str, Any]]:
+    """Load authoritative province catalog from config/cities_config.json."""
+    if not CITIES_CONFIG_PATH.exists():
+        return []
+    try:
+        with open(CITIES_CONFIG_PATH, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        catalog: List[Dict[str, Any]] = []
+        for entry in raw:
+            cid = str(entry.get("city_id", "")).strip().upper()
+            center = entry.get("center") or [21.0285, 105.8542]
+            if not cid or len(center) < 2:
+                continue
+            catalog.append({
+                "city_id": cid,
+                "city_name": str(entry.get("city_name") or cid),
+                "center_latitude": float(center[0]),
+                "center_longitude": float(center[1]),
+                "default_zoom": int(entry.get("zoom", 12)),
+                "tier": int(entry.get("tier", 2)),
+                "region": str(entry.get("region") or "Miền Bắc"),
+            })
+        return catalog
+    except Exception as exc:
+        logger.warning("Failed to load cities catalog from %s: %s", CITIES_CONFIG_PATH, exc)
+        return []
+
+
 def get_monitored_cities() -> List[Dict[str, Any]]:
-    """Retrieve all monitored metropolitan cities ordered by polling tier and name."""
+    """Retrieve all monitored cities merged with config/cities_config.json (34 provinces + regions)."""
+    catalog = _load_cities_catalog()
+    db_by_id: Dict[str, Dict[str, Any]] = {}
+
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
@@ -167,104 +238,156 @@ def get_monitored_cities() -> List[Dict[str, Any]]:
             """)
             return cur.fetchall()
 
-    return _run_query(_query)
+    try:
+        db_rows = _run_query(_query)
+        db_by_id = {str(r["city_id"]).strip().upper(): dict(r) for r in db_rows if r.get("city_id")}
+    except Exception as exc:
+        if not catalog:
+            raise
+        logger.warning("Falling back to cities_config.json for /api/cities (%s)", exc)
+
+    if catalog:
+        merged: List[Dict[str, Any]] = []
+        for item in catalog:
+            db_row = db_by_id.get(item["city_id"])
+            if db_row:
+                merged.append({
+                    "city_id": item["city_id"],
+                    "city_name": item["city_name"],
+                    "center_latitude": float(db_row.get("center_latitude") or item["center_latitude"]),
+                    "center_longitude": float(db_row.get("center_longitude") or item["center_longitude"]),
+                    "default_zoom": int(db_row.get("default_zoom") or item["default_zoom"]),
+                    "tier": int(item["tier"]),
+                    "region": item["region"],
+                })
+            else:
+                merged.append(item)
+        merged.sort(key=lambda c: (int(c["tier"]), str(c["city_name"])))
+        return merged
+
+    return [
+        {**dict(row), "region": row.get("region") or "Miền Bắc"}
+        for row in db_by_id.values()
+    ]
+
 
 def get_live_city_incidents(city_id: str) -> List[Dict[str, Any]]:
     """
-    Retrieve real-time traffic incidents for the selected city from the latest snapshot.
-    Includes severity color mapping (Green/Yellow/Red) like Google Maps.
+    Retrieve real-time traffic incidents for the selected city (or 'ALL' nationwide)
+    from the latest snapshot. Includes severity color mapping aligned with Legend.
     """
-    query = """
-        WITH latest_snapshot AS (
-            SELECT MAX(fetched_at_utc) AS max_utc
-            FROM fact_traffic_incidents
-            WHERE city_id = %s
-        )
-        SELECT 
-            f.incident_id,
-            f.city_id,
-            f.city_name,
-            f.incident_type,
-            f.type_label,
-            f.magnitude,
-            f.delay_seconds,
-            f.delay_minutes,
-            f.length_km,
-            f.length_m,
-            f.road_from,
-            f.road_to,
-            f.description,
-            f.latitude,
-            f.longitude,
-            f.geometry_type,
-            f.geometry_coordinates,
-            TO_CHAR(f.fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI:SS') AS fetched_at_vn,
-            -- Color code & congestion level aligned with frontend Legend
-            CASE 
-                WHEN f.incident_type = 1 THEN 'accident'
-                WHEN f.incident_type IN (7, 8, 9) THEN 'closure'
-                WHEN f.delay_minutes >= 15.0 THEN 'standstill'
-                WHEN f.delay_minutes >= 5.0 OR f.magnitude >= 3 THEN 'severe'
-                WHEN f.delay_minutes >= 2.0 OR f.magnitude = 2 THEN 'moderate'
-                ELSE 'light'
-            END AS congestion_severity,
-            CASE 
-                WHEN f.incident_type = 1 THEN '#7434A4'
-                WHEN f.incident_type IN (7, 8, 9) THEN '#30336B'
-                WHEN f.delay_minutes >= 15.0 THEN '#880000'
-                WHEN f.delay_minutes >= 5.0 OR f.magnitude >= 3 THEN '#EA2027'
-                WHEN f.delay_minutes >= 2.0 OR f.magnitude = 2 THEN '#F97316'
-                ELSE '#10AC84'
-            END AS color_hex
-        FROM fact_traffic_incidents f
-        JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc
-        WHERE f.city_id = %s
-        ORDER BY f.delay_minutes DESC NULLS LAST;
-    """
+    normalized_id = str(city_id).strip().upper()
+    if normalized_id == "ALL":
+        query = f"""
+            WITH latest_per_city AS (
+                SELECT city_id, MAX(fetched_at_utc) AS max_utc
+                FROM fact_traffic_incidents
+                GROUP BY city_id
+            )
+            SELECT
+                {_INCIDENT_SELECT_COLUMNS}
+            FROM fact_traffic_incidents f
+            JOIN latest_per_city l
+              ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc
+            ORDER BY f.delay_minutes DESC NULLS LAST, f.length_km DESC NULLS LAST
+            LIMIT 500;
+        """
+        params: tuple = ()
+    else:
+        query = f"""
+            WITH latest_snapshot AS (
+                SELECT MAX(fetched_at_utc) AS max_utc
+                FROM fact_traffic_incidents
+                WHERE city_id = %s
+            )
+            SELECT
+                {_INCIDENT_SELECT_COLUMNS}
+            FROM fact_traffic_incidents f
+            JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc
+            WHERE f.city_id = %s
+            ORDER BY f.delay_minutes DESC NULLS LAST;
+        """
+        params = (normalized_id, normalized_id)
 
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(query, (city_id, city_id))
+            cur.execute(query, params)
             return cur.fetchall()
 
     return _run_query(_query)
 
+
 def get_live_city_kpi(city_id: str) -> Dict[str, Any]:
-    """Retrieve key operational metrics for the latest snapshot of a city."""
-    query = """
-        WITH latest_snapshot AS (
-            SELECT MAX(fetched_at_utc) AS max_utc
-            FROM fact_traffic_incidents
-            WHERE city_id = %s
-        ),
-        city_data AS (
-            SELECT f.*
-            FROM fact_traffic_incidents f
-            JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc
-            WHERE f.city_id = %s
-        )
-        SELECT 
-            COUNT(*) AS total_incidents,
-            COALESCE(ROUND(SUM(length_km)::numeric, 2), 0.0) AS total_congestion_length_km,
-            COALESCE(ROUND(AVG(delay_minutes)::numeric, 1), 0.0) AS avg_delay_minutes,
-            COALESCE(ROUND(MAX(delay_minutes)::numeric, 1), 0.0) AS max_delay_minutes,
-            (
-                SELECT CONCAT(road_from, ' -> ', road_to)
-                FROM city_data
-                WHERE road_from IS NOT NULL AND road_from != ''
-                ORDER BY delay_minutes DESC NULLS LAST
-                LIMIT 1
-            ) AS top_congested_corridor,
-            (
-                SELECT TO_CHAR(MAX(fetched_at_vn) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI:SS DD/MM/YYYY')
-                FROM city_data
-            ) AS last_updated_time
-        FROM city_data;
-    """
+    """Retrieve key operational metrics for the latest snapshot of a city or 'ALL'."""
+    normalized_id = str(city_id).strip().upper()
+    if normalized_id == "ALL":
+        query = """
+            WITH latest_per_city AS (
+                SELECT city_id, MAX(fetched_at_utc) AS max_utc
+                FROM fact_traffic_incidents
+                GROUP BY city_id
+            ),
+            city_data AS (
+                SELECT f.*
+                FROM fact_traffic_incidents f
+                JOIN latest_per_city l
+                  ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc
+            )
+            SELECT
+                COUNT(*) AS total_incidents,
+                COALESCE(ROUND(SUM(length_km)::numeric, 2), 0.0) AS total_congestion_length_km,
+                COALESCE(ROUND(AVG(delay_minutes)::numeric, 1), 0.0) AS avg_delay_minutes,
+                COALESCE(ROUND(MAX(delay_minutes)::numeric, 1), 0.0) AS max_delay_minutes,
+                (
+                    SELECT CONCAT(city_name, ': ', road_from, ' -> ', road_to)
+                    FROM city_data
+                    WHERE road_from IS NOT NULL AND road_from != ''
+                    ORDER BY delay_minutes DESC NULLS LAST
+                    LIMIT 1
+                ) AS top_congested_corridor,
+                (
+                    SELECT TO_CHAR(MAX(fetched_at_vn) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI:SS DD/MM/YYYY')
+                    FROM city_data
+                ) AS last_updated_time
+            FROM city_data;
+        """
+        params: tuple = ()
+    else:
+        query = """
+            WITH latest_snapshot AS (
+                SELECT MAX(fetched_at_utc) AS max_utc
+                FROM fact_traffic_incidents
+                WHERE city_id = %s
+            ),
+            city_data AS (
+                SELECT f.*
+                FROM fact_traffic_incidents f
+                JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc
+                WHERE f.city_id = %s
+            )
+            SELECT 
+                COUNT(*) AS total_incidents,
+                COALESCE(ROUND(SUM(length_km)::numeric, 2), 0.0) AS total_congestion_length_km,
+                COALESCE(ROUND(AVG(delay_minutes)::numeric, 1), 0.0) AS avg_delay_minutes,
+                COALESCE(ROUND(MAX(delay_minutes)::numeric, 1), 0.0) AS max_delay_minutes,
+                (
+                    SELECT CONCAT(road_from, ' -> ', road_to)
+                    FROM city_data
+                    WHERE road_from IS NOT NULL AND road_from != ''
+                    ORDER BY delay_minutes DESC NULLS LAST
+                    LIMIT 1
+                ) AS top_congested_corridor,
+                (
+                    SELECT TO_CHAR(MAX(fetched_at_vn) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI:SS DD/MM/YYYY')
+                    FROM city_data
+                ) AS last_updated_time
+            FROM city_data;
+        """
+        params = (normalized_id, normalized_id)
 
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(query, (city_id, city_id))
+            cur.execute(query, params)
             result = cur.fetchone()
             return result or {
                 "total_incidents": 0,
@@ -277,54 +400,95 @@ def get_live_city_kpi(city_id: str) -> Dict[str, Any]:
 
     return _run_query(_query)
 
+
 def get_incident_type_distribution(city_id: str) -> List[Dict[str, Any]]:
-    """Retrieve breakdown of incident categories for charting."""
-    query = """
-        WITH latest_snapshot AS (
-            SELECT MAX(fetched_at_utc) AS max_utc
-            FROM fact_traffic_incidents
-            WHERE city_id = %s
-        )
-        SELECT 
-            f.type_label,
-            COUNT(*) AS incident_count,
-            ROUND(SUM(f.length_km)::numeric, 2) AS sum_length_km
-        FROM fact_traffic_incidents f
-        JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc
-        WHERE f.city_id = %s
-        GROUP BY f.type_label
-        ORDER BY incident_count DESC;
-    """
+    """Retrieve breakdown of incident categories for charting (city or 'ALL')."""
+    normalized_id = str(city_id).strip().upper()
+    if normalized_id == "ALL":
+        query = """
+            WITH latest_per_city AS (
+                SELECT city_id, MAX(fetched_at_utc) AS max_utc
+                FROM fact_traffic_incidents
+                GROUP BY city_id
+            )
+            SELECT
+                f.type_label,
+                COUNT(*) AS incident_count,
+                ROUND(SUM(f.length_km)::numeric, 2) AS sum_length_km
+            FROM fact_traffic_incidents f
+            JOIN latest_per_city l
+              ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc
+            GROUP BY f.type_label
+            ORDER BY incident_count DESC;
+        """
+        params: tuple = ()
+    else:
+        query = """
+            WITH latest_snapshot AS (
+                SELECT MAX(fetched_at_utc) AS max_utc
+                FROM fact_traffic_incidents
+                WHERE city_id = %s
+            )
+            SELECT 
+                f.type_label,
+                COUNT(*) AS incident_count,
+                ROUND(SUM(f.length_km)::numeric, 2) AS sum_length_km
+            FROM fact_traffic_incidents f
+            JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc
+            WHERE f.city_id = %s
+            GROUP BY f.type_label
+            ORDER BY incident_count DESC;
+        """
+        params = (normalized_id, normalized_id)
 
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(query, (city_id, city_id))
+            cur.execute(query, params)
             return cur.fetchall()
 
     return _run_query(_query)
 
 
 def get_city_hourly_trends(city_id: str, hours: int = 24) -> List[Dict[str, Any]]:
-    """Retrieve hourly incident count and delay trends for a city over the past N hours."""
-    query = """
-        SELECT
-            TO_CHAR(date_key, 'YYYY-MM-DD') AS date_key,
-            hour_key,
-            LPAD(hour_key::text, 2, '0') || ':00' AS hour_label,
-            COALESCE(SUM(total_incidents), 0)::INT AS total_incidents,
-            ROUND(COALESCE(AVG(avg_delay_minutes), 0)::NUMERIC, 1)::FLOAT AS avg_delay_minutes,
-            ROUND(COALESCE(SUM(total_length_km), 0)::NUMERIC, 1)::FLOAT AS total_length_km
-        FROM agg_hourly_incident_summary
-        WHERE city_id = %s
-          AND (date_key::timestamp + make_interval(hours => hour_key))
-              >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
-        GROUP BY date_key, hour_key
-        ORDER BY date_key ASC, hour_key ASC;
-    """
+    """Retrieve hourly incident count and delay trends for a city (or 'ALL') over the past N hours."""
+    normalized_id = str(city_id).strip().upper()
+    if normalized_id == "ALL":
+        query = """
+            SELECT
+                TO_CHAR(date_key, 'YYYY-MM-DD') AS date_key,
+                hour_key,
+                LPAD(hour_key::text, 2, '0') || ':00' AS hour_label,
+                COALESCE(SUM(total_incidents), 0)::INT AS total_incidents,
+                ROUND(COALESCE(AVG(avg_delay_minutes), 0)::NUMERIC, 1)::FLOAT AS avg_delay_minutes,
+                ROUND(COALESCE(SUM(total_length_km), 0)::NUMERIC, 1)::FLOAT AS total_length_km
+            FROM agg_hourly_incident_summary
+            WHERE (date_key::timestamp + make_interval(hours => hour_key))
+                  >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+            GROUP BY date_key, hour_key
+            ORDER BY date_key ASC, hour_key ASC;
+        """
+        params: tuple = (int(hours),)
+    else:
+        query = """
+            SELECT
+                TO_CHAR(date_key, 'YYYY-MM-DD') AS date_key,
+                hour_key,
+                LPAD(hour_key::text, 2, '0') || ':00' AS hour_label,
+                COALESCE(SUM(total_incidents), 0)::INT AS total_incidents,
+                ROUND(COALESCE(AVG(avg_delay_minutes), 0)::NUMERIC, 1)::FLOAT AS avg_delay_minutes,
+                ROUND(COALESCE(SUM(total_length_km), 0)::NUMERIC, 1)::FLOAT AS total_length_km
+            FROM agg_hourly_incident_summary
+            WHERE city_id = %s
+              AND (date_key::timestamp + make_interval(hours => hour_key))
+                  >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+            GROUP BY date_key, hour_key
+            ORDER BY date_key ASC, hour_key ASC;
+        """
+        params = (normalized_id, int(hours))
 
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(query, (city_id, int(hours)))
+            cur.execute(query, params)
             return cur.fetchall()
 
     return _run_query(_query)
