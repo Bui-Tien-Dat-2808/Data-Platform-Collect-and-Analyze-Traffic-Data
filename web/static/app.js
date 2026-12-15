@@ -312,8 +312,9 @@ async function loadCitiesConfig() {
 
 function createFlowTileOverlay() {
   if (!map || !window.map4d) return;
+  const origin = window.location.origin;
   const tileConfig = {
-    getUrl: (x, y, zoom) => `/api/traffic-tiles/${zoom}/${x}/${y}.png`,
+    getUrl: (x, y, zoom) => `${origin}/api/traffic-tiles/${zoom}/${x}/${y}.png`,
     zIndex: 5,
     opacity: 0.85,
     visible: flowOverlayVisible

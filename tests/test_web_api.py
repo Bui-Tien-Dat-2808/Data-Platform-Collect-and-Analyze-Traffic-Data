@@ -353,11 +353,11 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/traffic-tiles/19/0/0.png").status_code, 422)
         self.assertEqual(self.client.get("/api/traffic-tiles/5/99/0.png").status_code, 400)
 
-    def test_index_html_streamlined_ui_and_v82_assets(self):
+    def test_index_html_streamlined_ui_and_v83_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.2", html)
+        self.assertIn("/static/app.js?v=8.3", html)
         self.assertIn("btnToggleFlow", html)
         self.assertIn("tabAnalytics", html)
         for removed_id in ('id="dataStatus"', 'id="refreshTimer"', 'id="btnRefresh"', 'id="kpiTime"'):
