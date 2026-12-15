@@ -2,6 +2,7 @@
   {
     "city_id": "HAN",
     "city_name": "Hà Nội",
+    "region": "Miền Bắc",
     "center": [21.0285, 105.8542],
     "zoom": 12,
     "tier": 1,
@@ -13,34 +14,9 @@
     }
   },
   {
-    "city_id": "SGN",
-    "city_name": "TP. Hồ Chí Minh",
-    "center": [10.7769, 106.7009],
-    "zoom": 12,
-    "tier": 1,
-    "bbox": {
-      "min_lon": 106.55,
-      "min_lat": 10.65,
-      "max_lon": 106.85,
-      "max_lat": 10.90
-    }
-  },
-  {
-    "city_id": "DAD",
-    "city_name": "Đà Nẵng",
-    "center": [16.0544, 108.2022],
-    "zoom": 13,
-    "tier": 1,
-    "bbox": {
-      "min_lon": 108.10,
-      "min_lat": 15.95,
-      "max_lon": 108.35,
-      "max_lat": 16.15
-    }
-  },
-  {
     "city_id": "HPH",
     "city_name": "Hải Phòng",
+    "region": "Miền Bắc",
     "center": [20.8449, 106.6881],
     "zoom": 12,
     "tier": 2,
@@ -52,60 +28,205 @@
     }
   },
   {
-    "city_id": "CTO",
-    "city_name": "Cần Thơ",
-    "center": [10.0452, 105.7469],
-    "zoom": 13,
-    "tier": 2,
-    "bbox": {
-      "min_lon": 105.60,
-      "min_lat": 9.95,
-      "max_lon": 105.85,
-      "max_lat": 10.15
-    }
-  },
-  {
-    "city_id": "BDG",
-    "city_name": "Bình Dương",
-    "center": [10.9804, 106.6519],
+    "city_id": "QNI",
+    "city_name": "Quảng Ninh",
+    "region": "Miền Bắc",
+    "center": [20.9599, 107.0425],
     "zoom": 12,
     "tier": 2,
     "bbox": {
-      "min_lon": 106.55,
-      "min_lat": 10.88,
-      "max_lon": 106.82,
-      "max_lat": 11.12
+      "min_lon": 106.92,
+      "min_lat": 20.88,
+      "max_lon": 107.22,
+      "max_lat": 21.05
     }
   },
   {
-    "city_id": "DNI",
-    "city_name": "Đồng Nai",
-    "center": [10.9574, 106.8427],
+    "city_id": "BNI",
+    "city_name": "Bắc Ninh",
+    "region": "Miền Bắc",
+    "center": [21.1861, 106.0763],
     "zoom": 12,
     "tier": 2,
     "bbox": {
-      "min_lon": 106.74,
-      "min_lat": 10.85,
-      "max_lon": 107.02,
-      "max_lat": 11.05
+      "min_lon": 105.95,
+      "min_lat": 21.08,
+      "max_lon": 106.22,
+      "max_lat": 21.28
     }
   },
   {
-    "city_id": "KHA",
-    "city_name": "Khánh Hòa",
-    "center": [12.2388, 109.1967],
-    "zoom": 13,
+    "city_id": "HYE",
+    "city_name": "Hưng Yên",
+    "region": "Miền Bắc",
+    "center": [20.6464, 106.0511],
+    "zoom": 12,
     "tier": 2,
     "bbox": {
-      "min_lon": 109.10,
-      "min_lat": 12.15,
-      "max_lon": 109.28,
-      "max_lat": 12.35
+      "min_lon": 105.92,
+      "min_lat": 20.55,
+      "max_lon": 106.20,
+      "max_lat": 20.78
+    }
+  },
+  {
+    "city_id": "NBI",
+    "city_name": "Ninh Bình",
+    "region": "Miền Bắc",
+    "center": [20.2506, 105.9745],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.85,
+      "min_lat": 20.15,
+      "max_lon": 106.12,
+      "max_lat": 20.38
+    }
+  },
+  {
+    "city_id": "PTH",
+    "city_name": "Phú Thọ",
+    "region": "Miền Bắc",
+    "center": [21.3227, 105.4020],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.28,
+      "min_lat": 21.22,
+      "max_lon": 105.55,
+      "max_lat": 21.44
+    }
+  },
+  {
+    "city_id": "TNG",
+    "city_name": "Thái Nguyên",
+    "region": "Miền Bắc",
+    "center": [21.5942, 105.8482],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.72,
+      "min_lat": 21.48,
+      "max_lon": 105.98,
+      "max_lat": 21.70
+    }
+  },
+  {
+    "city_id": "TQU",
+    "city_name": "Tuyên Quang",
+    "region": "Miền Bắc",
+    "center": [21.8233, 105.2140],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.08,
+      "min_lat": 21.72,
+      "max_lon": 105.35,
+      "max_lat": 21.94
+    }
+  },
+  {
+    "city_id": "LCA",
+    "city_name": "Lào Cai",
+    "region": "Miền Bắc",
+    "center": [22.4856, 103.9707],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 103.85,
+      "min_lat": 22.38,
+      "max_lon": 104.12,
+      "max_lat": 22.60
+    }
+  },
+  {
+    "city_id": "LSO",
+    "city_name": "Lạng Sơn",
+    "region": "Miền Bắc",
+    "center": [21.8537, 106.7615],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 106.64,
+      "min_lat": 21.75,
+      "max_lon": 106.90,
+      "max_lat": 21.97
+    }
+  },
+  {
+    "city_id": "CBA",
+    "city_name": "Cao Bằng",
+    "region": "Miền Bắc",
+    "center": [22.6663, 106.2522],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 106.13,
+      "min_lat": 22.56,
+      "max_lon": 106.39,
+      "max_lat": 22.78
+    }
+  },
+  {
+    "city_id": "SLA",
+    "city_name": "Sơn La",
+    "region": "Miền Bắc",
+    "center": [21.3256, 103.9188],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 103.80,
+      "min_lat": 21.22,
+      "max_lon": 104.06,
+      "max_lat": 21.44
+    }
+  },
+  {
+    "city_id": "DBI",
+    "city_name": "Điện Biên",
+    "region": "Miền Bắc",
+    "center": [21.3860, 103.0230],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 102.90,
+      "min_lat": 21.28,
+      "max_lon": 103.16,
+      "max_lat": 21.50
+    }
+  },
+  {
+    "city_id": "LCH",
+    "city_name": "Lai Châu",
+    "region": "Miền Bắc",
+    "center": [22.3964, 103.4582],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 103.34,
+      "min_lat": 22.29,
+      "max_lon": 103.60,
+      "max_lat": 22.51
+    }
+  },
+  {
+    "city_id": "DAD",
+    "city_name": "Đà Nẵng",
+    "region": "Miền Trung",
+    "center": [16.0544, 108.2022],
+    "zoom": 13,
+    "tier": 1,
+    "bbox": {
+      "min_lon": 108.10,
+      "min_lat": 15.95,
+      "max_lon": 108.35,
+      "max_lat": 16.15
     }
   },
   {
     "city_id": "HUE",
     "city_name": "Huế",
+    "region": "Miền Trung",
     "center": [16.4637, 107.5909],
     "zoom": 13,
     "tier": 2,
@@ -117,16 +238,241 @@
     }
   },
   {
-    "city_id": "QNI",
-    "city_name": "Quảng Ninh",
-    "center": [20.9599, 107.0425],
+    "city_id": "THO",
+    "city_name": "Thanh Hóa",
+    "region": "Miền Trung",
+    "center": [19.8067, 105.7852],
     "zoom": 12,
     "tier": 2,
     "bbox": {
-      "min_lon": 106.92,
-      "min_lat": 20.88,
-      "max_lon": 107.22,
-      "max_lat": 21.05
+      "min_lon": 105.66,
+      "min_lat": 19.70,
+      "max_lon": 105.92,
+      "max_lat": 19.92
+    }
+  },
+  {
+    "city_id": "NAN",
+    "city_name": "Nghệ An",
+    "region": "Miền Trung",
+    "center": [18.6796, 105.6813],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.55,
+      "min_lat": 18.57,
+      "max_lon": 105.82,
+      "max_lat": 18.80
+    }
+  },
+  {
+    "city_id": "HTI",
+    "city_name": "Hà Tĩnh",
+    "region": "Miền Trung",
+    "center": [18.3428, 105.9057],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.78,
+      "min_lat": 18.24,
+      "max_lon": 106.04,
+      "max_lat": 18.46
+    }
+  },
+  {
+    "city_id": "QTR",
+    "city_name": "Quảng Trị",
+    "region": "Miền Trung",
+    "center": [16.8163, 107.1003],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 106.98,
+      "min_lat": 16.71,
+      "max_lon": 107.24,
+      "max_lat": 16.93
+    }
+  },
+  {
+    "city_id": "QNG",
+    "city_name": "Quảng Ngãi",
+    "region": "Miền Trung",
+    "center": [15.1214, 108.8044],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 108.68,
+      "min_lat": 15.02,
+      "max_lon": 108.94,
+      "max_lat": 15.24
+    }
+  },
+  {
+    "city_id": "GLA",
+    "city_name": "Gia Lai",
+    "region": "Miền Trung",
+    "center": [13.9833, 108.0000],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 107.88,
+      "min_lat": 13.88,
+      "max_lon": 108.14,
+      "max_lat": 14.10
+    }
+  },
+  {
+    "city_id": "KHA",
+    "city_name": "Khánh Hòa",
+    "region": "Miền Trung",
+    "center": [12.2388, 109.1967],
+    "zoom": 13,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 109.10,
+      "min_lat": 12.15,
+      "max_lon": 109.28,
+      "max_lat": 12.35
+    }
+  },
+  {
+    "city_id": "DLA",
+    "city_name": "Đắk Lắk",
+    "region": "Miền Trung",
+    "center": [12.6667, 108.0378],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 107.91,
+      "min_lat": 12.56,
+      "max_lon": 108.18,
+      "max_lat": 12.78
+    }
+  },
+  {
+    "city_id": "LDO",
+    "city_name": "Lâm Đồng",
+    "region": "Miền Trung",
+    "center": [11.9404, 108.4583],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 108.34,
+      "min_lat": 11.84,
+      "max_lon": 108.60,
+      "max_lat": 12.06
+    }
+  },
+  {
+    "city_id": "SGN",
+    "city_name": "TP. Hồ Chí Minh",
+    "region": "Miền Nam",
+    "center": [10.7769, 106.7009],
+    "zoom": 12,
+    "tier": 1,
+    "bbox": {
+      "min_lon": 106.55,
+      "min_lat": 10.65,
+      "max_lon": 106.85,
+      "max_lat": 10.90
+    }
+  },
+  {
+    "city_id": "CTO",
+    "city_name": "Cần Thơ",
+    "region": "Miền Nam",
+    "center": [10.0452, 105.7469],
+    "zoom": 13,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.60,
+      "min_lat": 9.95,
+      "max_lon": 105.85,
+      "max_lat": 10.15
+    }
+  },
+  {
+    "city_id": "DNI",
+    "city_name": "Đồng Nai",
+    "region": "Miền Nam",
+    "center": [10.9574, 106.8427],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 106.74,
+      "min_lat": 10.85,
+      "max_lon": 107.02,
+      "max_lat": 11.05
+    }
+  },
+  {
+    "city_id": "TNI",
+    "city_name": "Tây Ninh",
+    "region": "Miền Nam",
+    "center": [11.3100, 106.0983],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.98,
+      "min_lat": 11.20,
+      "max_lon": 106.24,
+      "max_lat": 11.42
+    }
+  },
+  {
+    "city_id": "DTH",
+    "city_name": "Đồng Tháp",
+    "region": "Miền Nam",
+    "center": [10.4592, 105.6329],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.51,
+      "min_lat": 10.35,
+      "max_lon": 105.77,
+      "max_lat": 10.57
+    }
+  },
+  {
+    "city_id": "VLO",
+    "city_name": "Vĩnh Long",
+    "region": "Miền Nam",
+    "center": [10.2537, 105.9722],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.85,
+      "min_lat": 10.15,
+      "max_lon": 106.11,
+      "max_lat": 10.37
+    }
+  },
+  {
+    "city_id": "AGI",
+    "city_name": "An Giang",
+    "region": "Miền Nam",
+    "center": [10.3864, 105.4352],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.31,
+      "min_lat": 10.28,
+      "max_lon": 105.57,
+      "max_lat": 10.50
+    }
+  },
+  {
+    "city_id": "CMA",
+    "city_name": "Cà Mau",
+    "region": "Miền Nam",
+    "center": [9.1768, 105.1524],
+    "zoom": 12,
+    "tier": 2,
+    "bbox": {
+      "min_lon": 105.03,
+      "min_lat": 9.07,
+      "max_lon": 105.29,
+      "max_lat": 9.29
     }
   }
 ]

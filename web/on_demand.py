@@ -51,6 +51,15 @@ def get_cache_ttl_minutes() -> int:
         return 10
 
 
+def get_tier1_stale_minutes() -> int:
+    """Return staleness threshold (minutes) before Tier 1 falls back to live TomTom fetch."""
+    raw = os.getenv("TIER1_STALE_FALLBACK_MINUTES", "15").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 15
+
+
 def get_daily_limit() -> int:
     """Return daily Tier 2 on-demand TomTom request budget."""
     raw = os.getenv("ON_DEMAND_DAILY_LIMIT", "300").strip()
@@ -376,16 +385,31 @@ def _persist_snapshot(records: List[Dict[str, Any]]) -> int:
 
 def ensure_city_fresh(city_id: str) -> Dict[str, Any]:
     """
-    For Tier 2 cities, fetch a fresh TomTom incident snapshot when cached data is stale.
-    Tier 1 cities and unknown IDs are skipped immediately without external API calls.
+    Ensure incident data for city_id (or 'ALL' Tier-1 cities) is fresh in PostgreSQL.
+    Tier 2 cities poll on-demand when older than ON_DEMAND_CACHE_TTL_MINUTES (with daily cap).
+    Tier 1 cities fall back to live TomTom polling only when DB data is older than
+    TIER1_STALE_FALLBACK_MINUTES (default 15m, e.g., during CI cron jitter).
     Never raises so the dashboard can gracefully fall back to existing database data.
     """
     normalized_id = str(city_id).strip().upper()
-    city = get_city_config(normalized_id)
-    if not city or int(city.get("tier", 1)) == 1:
-        return {"action": "skip", "reason": "tier1_or_unknown", "city_id": normalized_id}
+    cities_map = load_cities_map()
 
-    ttl = timedelta(minutes=get_cache_ttl_minutes())
+    if normalized_id == "ALL":
+        results = [
+            ensure_city_fresh(entry["city_id"])
+            for entry in cities_map.values()
+            if int(entry.get("tier", 1)) == 1
+        ]
+        return {"action": "checked_all", "city_id": "ALL", "results": results}
+
+    city = cities_map.get(normalized_id)
+    if not city:
+        return {"action": "skip", "reason": "unknown_city", "city_id": normalized_id}
+
+    is_tier1 = int(city.get("tier", 1)) == 1
+    ttl = timedelta(
+        minutes=get_tier1_stale_minutes() if is_tier1 else get_cache_ttl_minutes()
+    )
     city_lock = _get_city_lock(normalized_id)
 
     with city_lock:
@@ -408,7 +432,7 @@ def ensure_city_fresh(city_id: str) -> Dict[str, Any]:
             logger.warning("TOMTOM_API_KEY not configured; skipping on-demand fetch for %s.", normalized_id)
             return {"action": "skip", "reason": "missing_api_key", "city_id": normalized_id}
 
-        if not _consume_daily_quota(now_utc):
+        if not is_tier1 and not _consume_daily_quota(now_utc):
             return {"action": "skip", "reason": "daily_limit_reached", "city_id": normalized_id}
 
         try:
@@ -417,7 +441,8 @@ def ensure_city_fresh(city_id: str) -> Dict[str, Any]:
             inserted = _persist_snapshot(records)
             _last_checked_utc[normalized_id] = now_utc
             logger.info(
-                "On-demand Tier 2 fetch completed for %s: raw=%d valid=%d inserted=%d",
+                "On-demand %s fetch completed for %s: raw=%d valid=%d inserted=%d",
+                "Tier 1 fallback" if is_tier1 else "Tier 2",
                 normalized_id,
                 len(raw_incidents),
                 len(records),
