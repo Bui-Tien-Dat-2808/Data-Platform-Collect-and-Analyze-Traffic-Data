@@ -20,6 +20,8 @@ from web.database import (
     get_live_city_incidents,
     get_live_city_kpi,
     get_incident_type_distribution,
+    get_city_hourly_trends,
+    get_multi_city_comparison,
 )
 from web.on_demand import ensure_city_fresh
 
@@ -200,6 +202,36 @@ def api_get_distribution(
         }
     except Exception:
         logger.exception("Failed to fetch incident distribution for city_id=%s", city_id)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@app.get("/api/trends")
+def api_get_trends(
+    city_id: str = Query(
+        "HAN",
+        min_length=2,
+        max_length=16,
+        pattern=CITY_ID_PATTERN,
+        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+    ),
+    hours: int = Query(24, ge=6, le=168, description="Lookback window in hours (6 to 168)"),
+):
+    """Retrieve 24h hourly congestion trends for a city and latest multi-city comparison."""
+    city_id = city_id.upper()
+    try:
+        hourly = get_city_hourly_trends(city_id, hours=hours)
+        city_comparison = get_multi_city_comparison()
+        return {
+            "status": "success",
+            "city_id": city_id,
+            "hours": hours,
+            "data": {
+                "hourly": hourly,
+                "city_comparison": city_comparison,
+            },
+        }
+    except Exception:
+        logger.exception("Failed to fetch trends for city_id=%s hours=%s", city_id, hours)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @app.get("/api/health")

@@ -175,6 +175,7 @@ class WebApiTests(unittest.TestCase):
             ("/api/incidents?city_id=HAN", "get_live_city_incidents"),
             ("/api/kpi?city_id=HAN", "get_live_city_kpi"),
             ("/api/distribution?city_id=HAN", "get_incident_type_distribution"),
+            ("/api/trends?city_id=HAN&hours=24", "get_city_hourly_trends"),
         ]
         for url, target_fn in endpoints:
             with self.subTest(url=url):
@@ -241,11 +242,59 @@ class WebApiTests(unittest.TestCase):
         )
 
     def test_city_endpoints_reject_invalid_city_id(self):
-        for path in ("/api/dashboard", "/api/incidents", "/api/kpi", "/api/distribution"):
+        for path in ("/api/dashboard", "/api/incidents", "/api/kpi", "/api/distribution", "/api/trends"):
             for bad_id in ("A", "HAN;DROP"):
                 with self.subTest(path=path, city_id=bad_id):
                     response = self.client.get(f"{path}?city_id={bad_id}")
                     self.assertEqual(response.status_code, 422)
+
+    def test_trends_endpoint_returns_hourly_and_city_comparison(self):
+        sample_hourly = [
+            {
+                "date_key": "2026-12-15",
+                "hour_key": 11,
+                "hour_label": "11:00",
+                "total_incidents": 42,
+                "avg_delay_minutes": 4.5,
+                "total_length_km": 18.2,
+            }
+        ]
+        sample_comparison = [
+            {
+                "city_id": "HAN",
+                "city_name": "Hà Nội",
+                "tier": 1,
+                "total_incidents": 222,
+                "avg_delay_minutes": 4.1,
+                "total_length_km": 152.8,
+                "last_updated_short": "12:15 15/12",
+            }
+        ]
+        with patch.object(server, "get_city_hourly_trends", return_value=sample_hourly) as mock_hourly, \
+                patch.object(server, "get_multi_city_comparison", return_value=sample_comparison) as mock_cmp:
+            response = self.client.get("/api/trends?city_id=han&hours=24")
+
+        mock_hourly.assert_called_once_with("HAN", hours=24)
+        mock_cmp.assert_called_once_with()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "status": "success",
+                "city_id": "HAN",
+                "hours": 24,
+                "data": {
+                    "hourly": sample_hourly,
+                    "city_comparison": sample_comparison,
+                },
+            },
+        )
+
+    def test_trends_endpoint_rejects_out_of_range_hours(self):
+        for bad_hours in (2, 500):
+            with self.subTest(hours=bad_hours):
+                response = self.client.get(f"/api/trends?city_id=HAN&hours={bad_hours}")
+                self.assertEqual(response.status_code, 422)
 
     def test_security_headers_attached_to_responses(self):
         response = self.client.get("/api/health")

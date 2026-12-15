@@ -303,3 +303,61 @@ def get_incident_type_distribution(city_id: str) -> List[Dict[str, Any]]:
 
     return _run_query(_query)
 
+
+def get_city_hourly_trends(city_id: str, hours: int = 24) -> List[Dict[str, Any]]:
+    """Retrieve hourly incident count and delay trends for a city over the past N hours."""
+    query = """
+        SELECT
+            TO_CHAR(date_key, 'YYYY-MM-DD') AS date_key,
+            hour_key,
+            LPAD(hour_key::text, 2, '0') || ':00' AS hour_label,
+            COALESCE(SUM(total_incidents), 0)::INT AS total_incidents,
+            ROUND(COALESCE(AVG(avg_delay_minutes), 0)::NUMERIC, 1)::FLOAT AS avg_delay_minutes,
+            ROUND(COALESCE(SUM(total_length_km), 0)::NUMERIC, 1)::FLOAT AS total_length_km
+        FROM agg_hourly_incident_summary
+        WHERE city_id = %s
+          AND (date_key::timestamp + make_interval(hours => hour_key))
+              >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+        GROUP BY date_key, hour_key
+        ORDER BY date_key ASC, hour_key ASC;
+    """
+
+    def _query(conn):
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, (city_id, int(hours)))
+            return cur.fetchall()
+
+    return _run_query(_query)
+
+
+def get_multi_city_comparison() -> List[Dict[str, Any]]:
+    """Retrieve latest-snapshot congestion metrics across all monitored cities."""
+    query = """
+        WITH latest_per_city AS (
+            SELECT city_id, MAX(fetched_at_utc) AS max_utc
+            FROM fact_traffic_incidents
+            GROUP BY city_id
+        )
+        SELECT
+            c.city_id,
+            c.city_name,
+            c.tier,
+            COUNT(DISTINCT f.incident_id)::INT AS total_incidents,
+            ROUND(COALESCE(AVG(f.delay_minutes), 0)::NUMERIC, 1)::FLOAT AS avg_delay_minutes,
+            ROUND(COALESCE(SUM(f.length_km), 0)::NUMERIC, 1)::FLOAT AS total_length_km,
+            TO_CHAR(l.max_utc AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI DD/MM') AS last_updated_short
+        FROM dim_city c
+        JOIN latest_per_city l ON c.city_id = l.city_id
+        JOIN fact_traffic_incidents f
+          ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc
+        GROUP BY c.city_id, c.city_name, c.tier, l.max_utc
+        ORDER BY total_incidents DESC, c.tier ASC, c.city_name ASC;
+    """
+
+    def _query(conn):
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query)
+            return cur.fetchall()
+
+    return _run_query(_query)
+
