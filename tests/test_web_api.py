@@ -334,7 +334,11 @@ class WebApiTests(unittest.TestCase):
             first = self.client.get("/api/traffic-tiles/12/3252/1802.png")
             second = self.client.get("/api/traffic-tiles/12/3252/1802.png")
 
-        mock_get.assert_called_once()
+        mock_get.assert_called_once_with(
+            "https://api.tomtom.com/maps/orbis/traffic/tile/flow/12/3252/1802.png",
+            params={"apiVersion": "1", "key": "dummy-tomtom-key"},
+            timeout=8,
+        )
         self.assertEqual(first.status_code, 200)
         self.assertEqual(first.headers.get("content-type"), "image/png")
         self.assertEqual(first.content, b"\x89PNG_FAKE_TILE")

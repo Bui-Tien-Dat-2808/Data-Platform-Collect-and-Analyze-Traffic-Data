@@ -332,9 +332,9 @@ def api_get_traffic_tile(
             headers={"Cache-Control": "public, max-age=30"},
         )
 
-    tile_url = f"https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png"
+    tile_url = f"https://api.tomtom.com/maps/orbis/traffic/tile/flow/{z}/{x}/{y}.png"
     try:
-        resp = requests.get(tile_url, params={"key": api_key}, timeout=8)
+        resp = requests.get(tile_url, params={"apiVersion": "1", "key": api_key}, timeout=8)
         if resp.status_code == 200 and resp.content:
             with _tile_cache_lock:
                 _tile_cache[cache_key] = (time.monotonic() + TILE_CACHE_TTL_SECONDS, resp.content)
