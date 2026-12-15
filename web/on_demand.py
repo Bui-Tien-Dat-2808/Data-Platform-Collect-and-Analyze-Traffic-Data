@@ -4,7 +4,7 @@ Keeps TomTom API quota low by polling Tier 1 cities on schedule while fetching
 Tier 2 provinces only when requested by users (and caching results in PostgreSQL).
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -38,6 +38,8 @@ _cities_lock = threading.Lock()
 _city_locks: Dict[str, threading.Lock] = {}
 _city_locks_guard = threading.Lock()
 _last_checked_utc: Dict[str, datetime] = {}
+_memory_daily_quota: Dict[date, int] = {}
+_quota_lock = threading.Lock()
 
 
 def get_cache_ttl_minutes() -> int:
@@ -47,6 +49,95 @@ def get_cache_ttl_minutes() -> int:
         return max(1, int(raw))
     except ValueError:
         return 10
+
+
+def get_daily_limit() -> int:
+    """Return daily Tier 2 on-demand TomTom request budget."""
+    raw = os.getenv("ON_DEMAND_DAILY_LIMIT", "300").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 300
+
+
+def _consume_daily_quota(now_utc: datetime) -> bool:
+    """Atomically check and increment the daily Tier 2 TomTom request counter."""
+    limit = get_daily_limit()
+    if limit <= 0:
+        logger.warning("On-demand TomTom quota disabled (ON_DEMAND_DAILY_LIMIT=%d).", limit)
+        return False
+
+    quota_date_vn = now_utc.astimezone(VN_TZ).date()
+    conn = None
+    had_error = False
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS on_demand_quota_log (
+                    quota_date_vn DATE PRIMARY KEY,
+                    request_count INT NOT NULL DEFAULT 0,
+                    updated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            cur.execute(
+                """
+                INSERT INTO on_demand_quota_log (quota_date_vn, request_count, updated_at_utc)
+                VALUES (%s, 1, NOW())
+                ON CONFLICT (quota_date_vn) DO UPDATE
+                SET request_count = on_demand_quota_log.request_count + 1,
+                    updated_at_utc = NOW()
+                WHERE on_demand_quota_log.request_count < %s
+                RETURNING request_count;
+                """,
+                (quota_date_vn, limit),
+            )
+            row = cur.fetchone()
+        conn.commit()
+        if row is None:
+            with _quota_lock:
+                _memory_daily_quota[quota_date_vn] = limit
+            logger.warning(
+                "On-demand Tier 2 daily TomTom limit reached (%d/%d for %s).",
+                limit,
+                limit,
+                quota_date_vn,
+            )
+            return False
+        with _quota_lock:
+            _memory_daily_quota[quota_date_vn] = int(row[0])
+        return True
+    except Exception as err:
+        had_error = True
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        logger.warning(
+            "Postgres on-demand quota check failed (%s); falling back to in-memory counter.",
+            err,
+        )
+        with _quota_lock:
+            current = _memory_daily_quota.get(quota_date_vn, 0)
+            if current >= limit:
+                logger.warning(
+                    "On-demand Tier 2 in-memory daily limit reached (%d/%d for %s).",
+                    current,
+                    limit,
+                    quota_date_vn,
+                )
+                return False
+            _memory_daily_quota[quota_date_vn] = current + 1
+            return True
+    finally:
+        if conn is not None:
+            try:
+                release_db_connection(conn, close=had_error)
+            except Exception:
+                pass
 
 
 def load_cities_map(config_path: Path = CITIES_CONFIG_PATH) -> Dict[str, Dict[str, Any]]:
@@ -316,6 +407,9 @@ def ensure_city_fresh(city_id: str) -> Dict[str, Any]:
         if not api_key:
             logger.warning("TOMTOM_API_KEY not configured; skipping on-demand fetch for %s.", normalized_id)
             return {"action": "skip", "reason": "missing_api_key", "city_id": normalized_id}
+
+        if not _consume_daily_quota(now_utc):
+            return {"action": "skip", "reason": "daily_limit_reached", "city_id": normalized_id}
 
         try:
             raw_incidents = _fetch_tomtom_incidents(city, api_key)

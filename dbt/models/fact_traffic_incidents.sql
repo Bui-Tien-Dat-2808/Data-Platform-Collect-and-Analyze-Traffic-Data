@@ -34,12 +34,12 @@ WITH source_data AS (
         dt
     FROM {{ source('silver_traffic', 'stg_traffic_incidents') }}
     {% if is_incremental() %}
-    -- Lookback 1 ngày để bắt late data; merge theo fact_id vẫn idempotent
+    -- Lookback 2 giờ để bắt late/retried batch; giảm MVCC dead-tuple churn trên Postgres
     WHERE fetched_at_utc >= (
         SELECT COALESCE(
             MAX(fetched_at_utc),
             TIMESTAMPTZ '1900-01-01 00:00:00+00'
-        ) - INTERVAL '1 day'
+        ) - INTERVAL '2 hours'
         FROM {{ this }}
     )
     {% endif %}

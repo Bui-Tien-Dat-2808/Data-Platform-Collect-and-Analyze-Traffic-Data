@@ -1,6 +1,7 @@
 {{ config(
     materialized='incremental',
-    unique_key='fact_id'
+    unique_key='fact_id',
+    post_hook="CREATE INDEX IF NOT EXISTS idx_fact_flow_point_time ON {{ this }} (point_id, timestamp_vn DESC);"
 ) }}
 
 WITH source_data AS (
@@ -25,6 +26,6 @@ WITH source_data AS (
 
 SELECT * FROM source_data
 {% if is_incremental() %}
-    WHERE timestamp_vn > (SELECT MAX(timestamp_vn) FROM {{ this }})
+    WHERE timestamp_vn > COALESCE((SELECT MAX(timestamp_vn) FROM {{ this }}), TIMESTAMP '1900-01-01')
 {% endif %}
 

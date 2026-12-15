@@ -39,12 +39,18 @@ def load_silver_to_postgres(
     cleanup_after_load: bool = False,
 ):
     print(f"Reading Parquet datasets from {parquet_path}...")
-    if not Path(parquet_path).exists():
-        raise FileNotFoundError(f"Silver Parquet path does not exist: {parquet_path}")
+    target = Path(parquet_path)
+    if not target.exists() or (target.is_dir() and not any(target.rglob("*.parquet"))):
+        print("No Silver flow Parquet files found; skipping load cleanly.")
+        if cleanup_after_load and target.exists():
+            cleanup_temp_batch(parquet_path)
+        return
 
     df = pd.read_parquet(parquet_path)
     if df.empty:
         print("No records found to load.")
+        if cleanup_after_load:
+            cleanup_temp_batch(parquet_path)
         return
 
     conn = connect_postgres()

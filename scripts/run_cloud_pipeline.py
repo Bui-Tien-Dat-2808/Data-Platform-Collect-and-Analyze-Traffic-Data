@@ -6,10 +6,11 @@ import os
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlparse
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
@@ -24,6 +25,21 @@ from airflow.dags.schedule_utils import (
     should_collect_traffic_flow,
     should_run_daily_retention,
 )
+from config.db_config import connect_postgres
+
+VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+
+INCIDENT_DBT_MODELS = [
+    "dim_city",
+    "dim_incident_type",
+    "fact_traffic_incidents",
+    "agg_hourly_incident_summary",
+]
+FLOW_DBT_MODELS = [
+    "dim_corridor",
+    "fact_traffic_flow_15min",
+    "fact_hourly_traffic_summary",
+]
 
 logging.basicConfig(
     level=logging.INFO,
@@ -74,7 +90,99 @@ def _floor_to_five_minutes(dt_utc: datetime) -> datetime:
     return dt_utc.replace(minute=floored_minute, second=0, microsecond=0)
 
 
-def resolve_execution_plan(mode: str, reference_utc: datetime | None = None) -> dict:
+def _get_db_watermarks() -> dict | None:
+    """
+    Query Postgres for the latest incident, flow, and retention prune watermarks.
+    Fails open returning None if Postgres is unreachable.
+    """
+    conn = None
+    try:
+        conn = connect_postgres()
+        watermarks: dict = {
+            "last_incident_utc": None,
+            "last_flow_vn": None,
+            "last_prune_date_vn": None,
+            "has_flow_table": False,
+        }
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.stg_traffic_incidents');")
+            if cur.fetchone()[0]:
+                cur.execute("SELECT MAX(fetched_at_utc) FROM stg_traffic_incidents;")
+                last_inc = cur.fetchone()[0]
+                if isinstance(last_inc, datetime):
+                    if last_inc.tzinfo is None:
+                        last_inc = last_inc.replace(tzinfo=timezone.utc)
+                    else:
+                        last_inc = last_inc.astimezone(timezone.utc)
+                    watermarks["last_incident_utc"] = last_inc
+
+            cur.execute("SELECT to_regclass('public.stg_traffic_flow');")
+            has_flow = bool(cur.fetchone()[0])
+            watermarks["has_flow_table"] = has_flow
+            if has_flow:
+                cur.execute("SELECT MAX(timestamp_vn) FROM stg_traffic_flow;")
+                last_flow = cur.fetchone()[0]
+                if isinstance(last_flow, datetime):
+                    if last_flow.tzinfo is None:
+                        last_flow = last_flow.replace(tzinfo=VN_TZ)
+                    else:
+                        last_flow = last_flow.astimezone(VN_TZ)
+                    watermarks["last_flow_vn"] = last_flow
+
+            cur.execute("SELECT to_regclass('public.pipeline_maintenance_log');")
+            if cur.fetchone()[0]:
+                cur.execute(
+                    "SELECT last_run_date_vn FROM pipeline_maintenance_log "
+                    "WHERE task_name = 'prune_old_snapshots';"
+                )
+                row = cur.fetchone()
+                if row and row[0] is not None:
+                    watermarks["last_prune_date_vn"] = row[0]
+
+        return watermarks
+    except Exception as exc:
+        logger.warning("Could not query Postgres watermarks (falling back to schedule_utils): %s", exc)
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _record_prune_completed(vn_date: date) -> None:
+    """Persist the latest VN date on which retention pruning succeeded."""
+    conn = connect_postgres()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pipeline_maintenance_log (
+                    task_name TEXT PRIMARY KEY,
+                    last_run_date_vn DATE NOT NULL,
+                    updated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            cur.execute(
+                """
+                INSERT INTO pipeline_maintenance_log (task_name, last_run_date_vn, updated_at_utc)
+                VALUES ('prune_old_snapshots', %s, NOW())
+                ON CONFLICT (task_name) DO UPDATE SET
+                    last_run_date_vn = EXCLUDED.last_run_date_vn,
+                    updated_at_utc = NOW();
+                """,
+                (vn_date,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def resolve_execution_plan(
+    mode: str,
+    reference_utc: datetime | None = None,
+    now_utc: datetime | None = None,
+    watermarks: dict | None = None,
+) -> dict:
     """Determine which pipeline stages should run for the given CLI mode."""
     if mode == "full":
         return {"incidents": True, "flow": True, "prune": False}
@@ -87,17 +195,58 @@ def resolve_execution_plan(mode: str, reference_utc: datetime | None = None) -> 
     if mode != "auto":
         raise ValueError(f"Unsupported mode: {mode}")
 
-    now_utc = reference_utc or datetime.now(timezone.utc)
-    if now_utc.tzinfo is None:
-        now_utc = now_utc.replace(tzinfo=timezone.utc)
-    logical_date = _floor_to_five_minutes(now_utc.astimezone(timezone.utc))
-    scheduled_run = SimpleNamespace(run_type="scheduled")
+    current_utc = now_utc or reference_utc or datetime.now(timezone.utc)
+    if current_utc.tzinfo is None:
+        current_utc = current_utc.replace(tzinfo=timezone.utc)
+    else:
+        current_utc = current_utc.astimezone(timezone.utc)
+
+    if watermarks is None:
+        logical_date = _floor_to_five_minutes(current_utc)
+        scheduled_run = SimpleNamespace(run_type="scheduled")
+        return {
+            "logical_date_utc": logical_date.isoformat(),
+            "incidents": should_collect_incidents(logical_date=logical_date, dag_run=scheduled_run),
+            "flow": should_collect_traffic_flow(logical_date=logical_date, dag_run=scheduled_run),
+            "prune": should_run_daily_retention(logical_date=logical_date, dag_run=scheduled_run),
+        }
+
+    vn_now = current_utc.astimezone(VN_TZ)
+    is_night = 0 <= vn_now.hour < 5
+
+    last_incident_utc = watermarks.get("last_incident_utc")
+    if isinstance(last_incident_utc, datetime):
+        if last_incident_utc.tzinfo is None:
+            last_incident_utc = last_incident_utc.replace(tzinfo=timezone.utc)
+        else:
+            last_incident_utc = last_incident_utc.astimezone(timezone.utc)
+
+    last_flow_vn = watermarks.get("last_flow_vn")
+    if isinstance(last_flow_vn, datetime):
+        if last_flow_vn.tzinfo is None:
+            last_flow_vn = last_flow_vn.replace(tzinfo=VN_TZ)
+        else:
+            last_flow_vn = last_flow_vn.astimezone(VN_TZ)
+
+    last_prune_date_vn = watermarks.get("last_prune_date_vn")
+
+    if not is_night:
+        run_incidents = True
+    else:
+        run_incidents = (last_incident_utc is None) or (
+            (current_utc - last_incident_utc) >= timedelta(minutes=25)
+        )
+
+    flow_interval = timedelta(minutes=25) if is_night else timedelta(minutes=13)
+    run_flow = (last_flow_vn is None) or ((vn_now - last_flow_vn) >= flow_interval)
+
+    run_prune = (vn_now.hour >= 3) and (last_prune_date_vn != vn_now.date())
 
     return {
-        "logical_date_utc": logical_date.isoformat(),
-        "incidents": should_collect_incidents(logical_date=logical_date, dag_run=scheduled_run),
-        "flow": should_collect_traffic_flow(logical_date=logical_date, dag_run=scheduled_run),
-        "prune": should_run_daily_retention(logical_date=logical_date, dag_run=scheduled_run),
+        "logical_date_utc": current_utc.isoformat(),
+        "incidents": run_incidents,
+        "flow": run_flow,
+        "prune": run_prune,
     }
 
 
@@ -108,6 +257,17 @@ def _run_step(cmd: list[str], dry_run: bool, env: dict) -> None:
     subprocess.run(cmd, cwd=str(PROJECT_ROOT), env=env, check=True)
 
 
+def _build_dbt_run_command(mode: str, plan: dict) -> list[str]:
+    base_cmd = ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt"]
+    if mode == "full" or (plan["incidents"] and plan["flow"]):
+        return base_cmd
+    if plan["incidents"]:
+        return base_cmd + ["--select", *INCIDENT_DBT_MODELS]
+    if plan["flow"]:
+        return base_cmd + ["--select", *FLOW_DBT_MODELS]
+    return base_cmd
+
+
 def run_cloud_pipeline(
     mode: str = "auto",
     skip_dbt: bool = False,
@@ -116,7 +276,9 @@ def run_cloud_pipeline(
     """Execute the serverless Direct-S3 traffic pipeline."""
     env = os.environ.copy()
     populate_postgres_env_from_database_url(env)
-    plan = resolve_execution_plan(mode)
+
+    watermarks = _get_db_watermarks() if (mode == "auto" and not dry_run) else None
+    plan = resolve_execution_plan(mode, watermarks=watermarks)
     logger.info("Execution plan for mode=%s: %s", mode, plan)
 
     py = sys.executable
@@ -138,7 +300,12 @@ def run_cloud_pipeline(
             env=env,
         )
         _run_step(
-            [py, str(PROJECT_ROOT / "spark" / "jobs" / "load_incidents_to_postgres.py")],
+            [
+                py,
+                str(PROJECT_ROOT / "spark" / "jobs" / "load_incidents_to_postgres.py"),
+                "--lookback-days",
+                "1",
+            ],
             dry_run=dry_run,
             env=env,
         )
@@ -176,7 +343,7 @@ def run_cloud_pipeline(
     # 4. Gold layer dbt transformation
     if (plan["incidents"] or plan["flow"]) and not skip_dbt:
         _run_step(
-            ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt"],
+            _build_dbt_run_command(mode, plan),
             dry_run=dry_run,
             env=env,
         )
@@ -188,6 +355,8 @@ def run_cloud_pipeline(
             dry_run=dry_run,
             env=env,
         )
+        if not dry_run:
+            _record_prune_completed(datetime.now(VN_TZ).date())
 
     logger.info("Cloud pipeline completed successfully.")
     return plan
