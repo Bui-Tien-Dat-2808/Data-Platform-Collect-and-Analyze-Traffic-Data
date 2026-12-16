@@ -28,6 +28,8 @@ from web.database import (
     get_incident_type_distribution,
     get_city_hourly_trends,
     get_multi_city_comparison,
+    get_severity_breakdown,
+    get_top_congested_roads,
 )
 from web.on_demand import ensure_city_fresh
 
@@ -137,12 +139,13 @@ def api_get_dashboard(
         description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
     )
 ):
-    """Retrieve live KPIs, incidents, and type distribution for a city in one request."""
+    """Retrieve live KPIs, incidents, map-wide incidents, and type distribution in one request."""
     city_id = city_id.upper()
     try:
         ensure_city_fresh(city_id)
         kpi = get_live_city_kpi(city_id)
         incidents = get_live_city_incidents(city_id)
+        map_incidents = incidents if city_id == "ALL" else get_live_city_incidents("ALL")
         distribution = get_incident_type_distribution(city_id)
         return {
             "status": "success",
@@ -150,6 +153,7 @@ def api_get_dashboard(
             "data": {
                 "kpi": kpi,
                 "incidents": incidents,
+                "map_incidents": map_incidents,
                 "distribution": distribution,
             },
         }
@@ -246,11 +250,13 @@ def api_get_trends(
     ),
     hours: int = Query(24, ge=6, le=168, description="Lookback window in hours (6 to 168)"),
 ):
-    """Retrieve 24h hourly congestion trends for a city and latest multi-city comparison."""
+    """Retrieve 24h hourly trends, city comparison, severity breakdown, and top congested roads."""
     city_id = city_id.upper()
     try:
         hourly = get_city_hourly_trends(city_id, hours=hours)
         city_comparison = get_multi_city_comparison()
+        severity_breakdown = get_severity_breakdown(city_id)
+        top_roads = get_top_congested_roads(city_id, limit=5)
         return {
             "status": "success",
             "city_id": city_id,
@@ -258,6 +264,8 @@ def api_get_trends(
             "data": {
                 "hourly": hourly,
                 "city_comparison": city_comparison,
+                "severity_breakdown": severity_breakdown,
+                "top_roads": top_roads,
             },
         }
     except Exception:

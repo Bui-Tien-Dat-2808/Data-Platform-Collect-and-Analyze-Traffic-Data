@@ -1,3 +1,4 @@
+from collections import Counter
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -14,18 +15,22 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 class CitiesCatalogTests(unittest.TestCase):
     def test_all_cities_have_valid_tiers_and_bboxes_under_tomtom_limit(self):
         cities = load_and_validate_cities(PROJECT_ROOT / "config" / "cities_config.json")
-        self.assertEqual(len(cities), 34)
+        self.assertEqual(len(cities), 63)
 
         tier1 = [c["city_id"] for c in cities if c["tier"] == 1]
         tier2 = [c["city_id"] for c in cities if c["tier"] == 2]
         self.assertEqual(set(tier1), {"HAN", "SGN", "DAD"})
-        self.assertEqual(len(tier2), 31)
+        self.assertEqual(len(tier2), 60)
         self.assertIn("HPH", tier2)
         self.assertIn("CTO", tier2)
+        self.assertIn("HGI", tier2)
+        self.assertIn("HGA", tier2)
 
-        valid_regions = {"Miền Bắc", "Miền Trung", "Miền Nam"}
-        for city in cities:
-            self.assertIn(city["region"], valid_regions)
+        region_counts = dict(Counter(c["region"] for c in cities))
+        self.assertEqual(
+            region_counts,
+            {"Miền Bắc": 25, "Miền Trung": 19, "Miền Nam": 19},
+        )
 
         raw = json.loads((PROJECT_ROOT / "config" / "cities_config.json").read_text(encoding="utf-8"))
         for entry in raw:
