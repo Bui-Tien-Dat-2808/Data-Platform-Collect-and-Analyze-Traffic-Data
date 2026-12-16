@@ -215,17 +215,22 @@ class WebApiTests(unittest.TestCase):
     def test_dashboard_endpoint_returns_composite_payload_with_single_fresh_check(self):
         sample_kpi = {"total_incidents": 3}
         sample_incidents = [{"incident_id": "inc-1"}]
+        sample_map_incidents = [{"incident_id": "inc-1"}, {"incident_id": "inc-2", "city_id": "SGN"}]
         sample_dist = [{"type_label": "Ùn tắc", "incident_count": 3}]
 
         with patch.object(server, "ensure_city_fresh") as mock_fresh, \
                 patch.object(server, "get_live_city_kpi", return_value=sample_kpi) as mock_kpi, \
-                patch.object(server, "get_live_city_incidents", return_value=sample_incidents) as mock_inc, \
+                patch.object(
+                    server,
+                    "get_live_city_incidents",
+                    side_effect=[sample_incidents, sample_map_incidents],
+                ) as mock_inc, \
                 patch.object(server, "get_incident_type_distribution", return_value=sample_dist) as mock_dist:
             response = self.client.get("/api/dashboard?city_id=han")
 
         mock_fresh.assert_called_once_with("HAN")
         mock_kpi.assert_called_once_with("HAN")
-        mock_inc.assert_called_once_with("HAN")
+        self.assertEqual([c.args for c in mock_inc.call_args_list], [("HAN",), ("ALL",)])
         mock_dist.assert_called_once_with("HAN")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -236,6 +241,7 @@ class WebApiTests(unittest.TestCase):
                 "data": {
                     "kpi": sample_kpi,
                     "incidents": sample_incidents,
+                    "map_incidents": sample_map_incidents,
                     "distribution": sample_dist,
                 },
             },
@@ -270,12 +276,22 @@ class WebApiTests(unittest.TestCase):
                 "last_updated_short": "12:15 15/12",
             }
         ]
+        sample_severity = [
+            {"severity": "severe", "label": "Ùn tắc", "color_hex": "#EA2027", "count": 100}
+        ]
+        sample_top_roads = [
+            {"road_from": "Nguyễn Trãi", "road_to": "Ngã Tư Sở", "delay_minutes": 18.5, "length_km": 2.4}
+        ]
         with patch.object(server, "get_city_hourly_trends", return_value=sample_hourly) as mock_hourly, \
-                patch.object(server, "get_multi_city_comparison", return_value=sample_comparison) as mock_cmp:
+                patch.object(server, "get_multi_city_comparison", return_value=sample_comparison) as mock_cmp, \
+                patch.object(server, "get_severity_breakdown", return_value=sample_severity) as mock_sev, \
+                patch.object(server, "get_top_congested_roads", return_value=sample_top_roads) as mock_roads:
             response = self.client.get("/api/trends?city_id=han&hours=24")
 
         mock_hourly.assert_called_once_with("HAN", hours=24)
         mock_cmp.assert_called_once_with()
+        mock_sev.assert_called_once_with("HAN")
+        mock_roads.assert_called_once_with("HAN", limit=5)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
@@ -286,6 +302,8 @@ class WebApiTests(unittest.TestCase):
                 "data": {
                     "hourly": sample_hourly,
                     "city_comparison": sample_comparison,
+                    "severity_breakdown": sample_severity,
+                    "top_roads": sample_top_roads,
                 },
             },
         )
@@ -302,6 +320,8 @@ class WebApiTests(unittest.TestCase):
         sample_dist = [{"type_label": "Ùn tắc", "incident_count": 612}]
         sample_hourly = [{"date_key": "2026-12-15", "hour_key": 17, "hour_label": "17:00", "total_incidents": 300}]
         sample_cmp = [{"city_id": "SGN", "city_name": "TP. Hồ Chí Minh", "total_incidents": 335}]
+        sample_sev = [{"severity": "severe", "count": 200}]
+        sample_roads = [{"road_from": "Vành đai 3", "delay_minutes": 25.0}]
 
         with patch.object(server, "ensure_city_fresh") as mock_fresh, \
                 patch.object(server, "get_live_city_kpi", return_value=sample_kpi) as mock_kpi, \
@@ -315,14 +335,21 @@ class WebApiTests(unittest.TestCase):
         mock_dist.assert_called_once_with("ALL")
         self.assertEqual(dash_resp.status_code, 200)
         self.assertEqual(dash_resp.json()["city_id"], "ALL")
+        self.assertEqual(dash_resp.json()["data"]["map_incidents"], sample_incidents)
 
         with patch.object(server, "get_city_hourly_trends", return_value=sample_hourly) as mock_hourly, \
-                patch.object(server, "get_multi_city_comparison", return_value=sample_cmp):
+                patch.object(server, "get_multi_city_comparison", return_value=sample_cmp), \
+                patch.object(server, "get_severity_breakdown", return_value=sample_sev) as mock_sev, \
+                patch.object(server, "get_top_congested_roads", return_value=sample_roads) as mock_roads:
             trends_resp = self.client.get("/api/trends?city_id=ALL&hours=24")
 
         mock_hourly.assert_called_once_with("ALL", hours=24)
+        mock_sev.assert_called_once_with("ALL")
+        mock_roads.assert_called_once_with("ALL", limit=5)
         self.assertEqual(trends_resp.status_code, 200)
         self.assertEqual(trends_resp.json()["city_id"], "ALL")
+        self.assertEqual(trends_resp.json()["data"]["severity_breakdown"], sample_sev)
+        self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
 
     def test_traffic_tile_proxy_caches_vietnam_tile_and_guards_bounds(self):
         with server._tile_cache_lock:
@@ -357,14 +384,16 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/traffic-tiles/19/0/0.png").status_code, 422)
         self.assertEqual(self.client.get("/api/traffic-tiles/5/99/0.png").status_code, 400)
 
-    def test_index_html_streamlined_ui_and_v83_assets(self):
+    def test_index_html_streamlined_ui_and_v84_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.3", html)
-        self.assertIn("btnToggleFlow", html)
+        self.assertIn("/static/app.js?v=8.4", html)
+        self.assertIn("severityChart", html)
+        self.assertIn("topRoadsChart", html)
+        self.assertIn("btnAnalyticsAll", html)
         self.assertIn("tabAnalytics", html)
-        for removed_id in ('id="dataStatus"', 'id="refreshTimer"', 'id="btnRefresh"', 'id="kpiTime"'):
+        for removed_id in ('id="btnToggleFlow"', 'id="dataStatus"', 'id="refreshTimer"', 'id="btnRefresh"', 'id="kpiTime"'):
             self.assertNotIn(removed_id, html)
 
     def test_security_headers_attached_to_responses(self):

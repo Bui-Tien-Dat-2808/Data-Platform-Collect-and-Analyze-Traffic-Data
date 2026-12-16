@@ -255,6 +255,8 @@
     .kpi-card:nth-child(2) .kpi-icon { background: #fff7ed; color: #9a3412; }
     .kpi-card:nth-child(3) .kpi-icon { background: #fff1f2; color: #9f1239; }
 
+    .map-hotspot[hidden], .kpi-grid[hidden] { display: none !important; }
+
     .content-grid {
       display: grid;
       grid-template-columns: minmax(0, 2.15fr) minmax(310px, .85fr);
@@ -288,34 +290,20 @@
 
     .map-wrap { position: relative; min-height: 0; flex: 1; background: #eaf0f5; }
     #map { width: 100%; height: 100%; min-height: 570px; }
-    .map-floating-action,
-    .map-floating-toggle {
+    .map-floating-action {
       position: absolute;
       z-index: 750;
       top: 12px;
+      right: 12px;
       min-height: 40px;
       padding: 0 13px;
-      border-color: #cbd5e1;
+      border-color: #93b4f5;
       background: rgb(255 255 255 / 96%);
-      color: #334155;
+      color: var(--brand);
       box-shadow: 0 6px 20px rgb(15 23 42 / 18%);
       backdrop-filter: blur(6px);
     }
-    .map-floating-action {
-      right: 12px;
-      border-color: #93b4f5;
-      color: var(--brand);
-    }
-    .map-floating-toggle {
-      left: 12px;
-    }
-    .map-floating-toggle[aria-pressed="true"] {
-      border-color: #93b4f5;
-      background: rgb(239 246 255 / 96%);
-      color: var(--brand);
-    }
-    .map-floating-action:hover,
-    .map-floating-toggle:hover {
+    .map-floating-action:hover {
       border-color: var(--brand);
       background: #eff6ff;
       color: var(--brand-strong);
@@ -555,7 +543,9 @@
     }
 
     @media (max-width: 1100px) {
-      .content-grid { grid-template-columns: minmax(0, 1.65fr) minmax(290px, .85fr); }
+      .map-hotspot[hidden], .kpi-grid[hidden] { display: none !important; }
+
+    .content-grid { grid-template-columns: minmax(0, 1.65fr) minmax(290px, .85fr); }
       .sidebar { grid-template-rows: minmax(340px, .95fr) minmax(320px, 1.05fr); }
       .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
@@ -563,7 +553,9 @@
     @media (max-width: 820px) {
       .topbar { align-items: flex-start; flex-direction: column; gap: 12px; }
       .topbar-controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
-      .content-grid { grid-template-columns: minmax(0, 1fr); }
+      .map-hotspot[hidden], .kpi-grid[hidden] { display: none !important; }
+
+    .content-grid { grid-template-columns: minmax(0, 1fr); }
       .map-panel { min-height: 560px; }
       #map { min-height: 490px; }
       .sidebar { min-height: 700px; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); grid-template-rows: minmax(400px, auto); }
@@ -593,7 +585,6 @@
       .map-actions .button { min-height: 42px; }
       #map { min-height: 460px; }
       .map-floating-action { top: 8px; right: 8px; min-height: 38px; padding: 0 10px; font-size: 12px; }
-      .map-floating-toggle { top: 8px; left: 8px; min-height: 38px; padding: 0 10px; font-size: 12px; }
       .sidebar { min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(390px, auto); gap: 12px; }
       .chart-stack { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; gap: 10px; }
       .incident-panel { min-height: 390px; }
@@ -639,7 +630,9 @@
       .kpi-value { margin-top: 2px; font-size: 22px; }
       .kpi-icon { width: 34px; height: 34px; border-radius: 9px; }
 
-      .content-grid {
+      .map-hotspot[hidden], .kpi-grid[hidden] { display: none !important; }
+
+    .content-grid {
         min-height: 0;
         flex: 1;
         grid-template-columns: minmax(0, 1.95fr) minmax(280px, .85fr);
@@ -677,7 +670,9 @@
     }
 
     @media (min-width: 1280px) and (min-height: 680px) {
-      .content-grid {
+      .map-hotspot[hidden], .kpi-grid[hidden] { display: none !important; }
+
+    .content-grid {
         grid-template-columns: minmax(0, 2.05fr) minmax(400px, .88fr);
       }
 
@@ -697,24 +692,34 @@
 
     .analytics-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr);
-      gap: 16px;
-      min-height: 520px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: repeat(2, minmax(250px, 1fr));
+      gap: 12px;
+      min-height: 0;
       flex: 1;
     }
     .analytics-grid[hidden], .content-grid[hidden] { display: none !important; }
     .analytics-card { display: flex; min-height: 0; flex-direction: column; }
-    .analytics-body { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 12px; padding: 14px 18px 18px; }
-    .trend-chart-wrap { position: relative; flex: 1; min-height: 300px; }
-    .comparison-chart-wrap { position: relative; height: 220px; flex: 0 0 auto; }
-    .comparison-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; overflow-y: auto; flex: 1; min-height: 0; }
+    .analytics-card .panel-heading { min-height: 52px; padding: 8px 14px; }
+    .analytics-body { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 8px; padding: 10px 14px 12px; }
+    .analytics-chip {
+      min-height: 30px;
+      padding: 0 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .trend-chart-wrap { position: relative; flex: 1; min-height: 180px; }
+    .comparison-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, .9fr); gap: 10px; min-height: 0; flex: 1; }
+    .comparison-chart-wrap { position: relative; min-height: 170px; height: 100%; }
+    .comparison-list { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; overflow-y: auto; min-height: 0; align-content: start; }
     .comparison-row-btn {
       display: flex;
       width: 100%;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 9px 12px;
+      gap: 8px;
+      padding: 7px 10px;
       border: 1px solid var(--line);
       border-radius: 10px;
       background: #fff;
@@ -725,10 +730,10 @@
     }
     .comparison-row-btn:hover { border-color: #93b4f5; background: #f8fbff; }
     .comparison-row-btn[aria-current="true"] { border-color: var(--brand); background: #eff6ff; }
-    .comparison-city { font-size: 13px; font-weight: 700; min-width: 0; }
-    .comparison-meta { font-size: 11px; color: var(--muted); white-space: nowrap; }
-    .comparison-count { font-size: 12px; font-weight: 750; color: var(--brand); background: var(--brand-soft); padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
-    .analytics-empty { display: grid; place-items: center; min-height: 180px; color: var(--muted); font-size: 13px; text-align: center; }
+    .comparison-city { font-size: 12.5px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .comparison-meta { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+    .comparison-count { font-size: 11.5px; font-weight: 750; color: var(--brand); background: var(--brand-soft); padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+    .analytics-empty { display: grid; place-items: center; height: 100%; min-height: 140px; color: var(--muted); font-size: 13px; text-align: center; }
     .analytics-empty[hidden] { display: none !important; }
 
     @media (min-width: 1024px) and (min-height: 680px) and (pointer: coarse) {
@@ -741,7 +746,10 @@
       .topbar { height: auto; min-height: 58px; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 10px clamp(16px, 3vw, 28px); }
       .topbar-controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
       .dashboard { height: auto; overflow: visible; }
-      .analytics-grid { grid-template-columns: minmax(0, 1fr); }
+      .analytics-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+      .analytics-card { min-height: 300px; }
+      .comparison-split { grid-template-columns: minmax(0, 1fr); }
+      .comparison-list { max-height: 190px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -837,10 +845,6 @@
         </div>
         <div class="map-wrap">
           <div id="map" role="region" aria-label="Bản đồ sự cố giao thông. Có thể dùng bàn phím để chọn các điểm trên bản đồ."></div>
-          <button id="btnToggleFlow" class="button button-secondary map-floating-toggle" type="button" aria-pressed="true" title="Bật/tắt lớp mật độ giao thông toàn quốc">
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"></path><path d="M14 7h7v7"></path></svg>
-            <span>Mật độ giao thông</span>
-          </button>
           <button id="btnShowAll" class="button button-secondary map-floating-action" type="button" hidden>
             <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"></path><path d="M20 12H9"></path><path d="M5 5v14"></path></svg>
             <span>Hiện tất cả điểm tắc</span>
@@ -922,6 +926,7 @@
             </div>
             <p>Số lượng sự cố và độ trễ trung bình theo từng giờ (giờ Việt Nam).</p>
           </div>
+          <button id="btnAnalyticsAll" class="button button-secondary analytics-chip" type="button" hidden>← Xem Toàn quốc</button>
         </div>
         <div class="analytics-body">
           <div class="trend-chart-wrap">
@@ -935,21 +940,59 @@
         <div class="panel-heading">
           <div>
             <h3 id="cityComparisonHeading">So sánh đa đô thị hiện tại</h3>
-            <p>Nhấp vào một đô thị để chuyển nhanh sang bản đồ trực tiếp.</p>
+            <p>Nhấp vào một tỉnh/thành để xem biểu đồ chi tiết của địa phương đó.</p>
           </div>
         </div>
         <div class="analytics-body">
-          <div class="comparison-chart-wrap">
-            <canvas id="cityComparisonChart" role="img" aria-label="Biểu đồ so sánh số sự cố giữa các đô thị"></canvas>
+          <div class="comparison-split">
+            <div class="comparison-chart-wrap">
+              <canvas id="cityComparisonChart" role="img" aria-label="Biểu đồ so sánh số sự cố giữa các đô thị"></canvas>
+            </div>
+            <ul id="cityComparisonList" class="comparison-list" aria-label="Xếp hạng đô thị theo số sự cố"></ul>
           </div>
-          <ul id="cityComparisonList" class="comparison-list" aria-label="Xếp hạng đô thị theo số sự cố"></ul>
           <div id="cityComparisonEmpty" class="analytics-empty" hidden>Chưa có dữ liệu so sánh giữa các đô thị.</div>
+        </div>
+      </section>
+
+      <section class="panel analytics-card" aria-labelledby="severityHeading">
+        <div class="panel-heading">
+          <div>
+            <div class="map-heading-title">
+              <h3 id="severityHeading">Phân bố mức độ nghiêm trọng</h3>
+              <span id="severityCityName" class="map-city"></span>
+            </div>
+            <p>Số lượng sự cố theo 6 cấp độ ùn tắc trong lần cập nhật mới nhất.</p>
+          </div>
+        </div>
+        <div class="analytics-body">
+          <div class="trend-chart-wrap">
+            <canvas id="severityChart" role="img" aria-label="Biểu đồ phân bố mức độ nghiêm trọng"></canvas>
+            <div id="severityEmpty" class="analytics-empty" hidden>Chưa có dữ liệu mức độ nghiêm trọng.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel analytics-card" aria-labelledby="topRoadsHeading">
+        <div class="panel-heading">
+          <div>
+            <div class="map-heading-title">
+              <h3 id="topRoadsHeading">Top 5 tuyến đường ùn tắc nhất</h3>
+              <span id="topRoadsCityName" class="map-city"></span>
+            </div>
+            <p>Xếp hạng theo thời gian trễ cao nhất trong lần cập nhật mới nhất.</p>
+          </div>
+        </div>
+        <div class="analytics-body">
+          <div class="trend-chart-wrap">
+            <canvas id="topRoadsChart" role="img" aria-label="Biểu đồ top 5 tuyến đường ùn tắc nhất"></canvas>
+            <div id="topRoadsEmpty" class="analytics-empty" hidden>Chưa có dữ liệu tuyến đường ùn tắc.</div>
+          </div>
         </div>
       </section>
     </section>
   </main>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-  <script type="module" src="/static/app.js?v=8.3"></script>
+  <script type="module" src="/static/app.js?v=8.4"></script>
 </body>
 </html>

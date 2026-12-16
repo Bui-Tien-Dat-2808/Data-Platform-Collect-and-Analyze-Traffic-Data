@@ -2,20 +2,25 @@ const REFRESH_INTERVAL_SECONDS = 60;
 
 let map = null;
 let flowTileOverlay = null;
-let flowOverlayVisible = true;
 let activeMapOverlays = [];
 let popupMarker = null;
 let popupOpen = false;
 let currentCity = 'HAN';
+let analyticsCityId = 'HAN';
 let refreshCountdown = REFRESH_INTERVAL_SECONDS;
 let chartInstance = null;
 let hourlyTrendChart = null;
 let cityComparisonChart = null;
+let severityChart = null;
+let topRoadsChart = null;
 let activeView = 'map';
 let trendsRequestSequence = 0;
 let allIncidents = [];
+let allMapIncidents = [];
 let listFeatures = [];
+let mapFeatures = [];
 let focusedId = null;
+let lastOverlayClickAt = 0;
 let requestSequence = 0;
 let activeCategory = 'all';
 let activeCameraAnimId = null;
@@ -176,7 +181,7 @@ async function loadMap4dAndInitialize() {
 
     await waitForMap4d(config.api_key, config.version);
     initMap();
-    if (allIncidents.length === 0) {
+    if (allIncidents.length === 0 && allMapIncidents.length === 0) {
       applyFocus();
     }
   } catch (error) {
@@ -317,7 +322,7 @@ function createFlowTileOverlay() {
     getUrl: (x, y, zoom) => `${origin}/api/traffic-tiles/${zoom}/${x}/${y}.png`,
     zIndex: 5,
     opacity: 0.85,
-    visible: flowOverlayVisible
+    visible: true
   };
   if (typeof window.map4d.TileOverlay === 'function') {
     flowTileOverlay = new window.map4d.TileOverlay(tileConfig);
@@ -327,24 +332,12 @@ function createFlowTileOverlay() {
   }
 }
 
-function toggleFlowOverlay() {
-  flowOverlayVisible = !flowOverlayVisible;
-  const btn = document.getElementById('btnToggleFlow');
-  if (btn) btn.setAttribute('aria-pressed', String(flowOverlayVisible));
-  if (!flowTileOverlay) return;
-  if (typeof flowTileOverlay.setVisible === 'function') {
-    flowTileOverlay.setVisible(flowOverlayVisible);
-  } else if (typeof flowTileOverlay.setMap === 'function') {
-    flowTileOverlay.setMap(flowOverlayVisible ? map : null);
-  }
-}
-
 function initMap() {
   const defaultCity = cities[currentCity];
   map = new window.map4d.Map(document.getElementById('map'), {
     center: { lat: defaultCity.center[0], lng: defaultCity.center[1] },
     zoom: defaultCity.zoom,
-    controls: true
+    controls: false
   });
   updateMapCityName();
   createFlowTileOverlay();
@@ -401,8 +394,14 @@ function initMap() {
     }
   }, { polyline: true });
 
-  if (allIncidents.length > 0) {
-    renderIncidents(allIncidents);
+  map.addListener('click', () => {
+    if (focusedId !== null && Date.now() - lastOverlayClickAt > 250) {
+      clearFocusedIncident();
+    }
+  });
+
+  if (allIncidents.length > 0 || allMapIncidents.length > 0) {
+    renderIncidents(allIncidents, allMapIncidents);
   }
 }
 
@@ -465,8 +464,8 @@ function applyCameraImmediate(latLng, zoom) {
   if (typeof map.setZoom === 'function') map.setZoom(zoom);
 }
 
-function easeInOutCubic(t) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function easeInOutQuart(t) {
+  return t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
 }
 
 function moveMapCamera(latLng, zoom, animate = true, options = {}) {
@@ -505,14 +504,14 @@ function moveMapCamera(latLng, zoom, animate = true, options = {}) {
   const effectiveDuration = typeof duration === 'number'
     ? duration
     : (flyArc
-      ? Math.round(Math.min(1400, Math.max(850, 750 + Math.sqrt(dist) * 200)))
-      : 680);
+      ? Math.round(Math.min(1050, Math.max(750, 720 + Math.sqrt(dist) * 140)))
+      : 580);
 
   let arc = 0;
   if (flyArc && dist > 0.05) {
     const midBaseZoom = (start.zoom + targetZoom) / 2;
     const desiredCruiseZoom = Math.max(
-      6.0,
+      6.8,
       Math.min(midBaseZoom - 0.8, 10.5 - Math.log2(Math.max(dist, 0.15) * 4))
     );
     arc = Math.max(0, midBaseZoom - desiredCruiseZoom);
@@ -524,7 +523,7 @@ function moveMapCamera(latLng, zoom, animate = true, options = {}) {
   const step = (now) => {
     const elapsed = now - startTime;
     const rawProgress = Math.min(1, elapsed / effectiveDuration);
-    const eased = easeInOutCubic(rawProgress);
+    const eased = easeInOutQuart(rawProgress);
 
     const lat = start.lat + dLat * eased;
     const lng = start.lng + dLng * eased;
@@ -596,6 +595,7 @@ function getBoundsZoom(bounds, paddingPx = 64) {
 function setupEventListeners() {
   document.getElementById('citySelect').addEventListener('change', (event) => {
     currentCity = event.target.value;
+    analyticsCityId = currentCity;
     focusedId = null;
     closeIncidentPopups();
     const city = cities[currentCity];
@@ -607,13 +607,13 @@ function setupEventListeners() {
     }
     loadDashboardData(currentCity, { showListSkeleton: true });
     if (activeView === 'analytics') {
-      loadTrendsData(currentCity);
+      loadTrendsData(analyticsCityId);
     }
     resetRefreshTimer();
   });
 
   document.getElementById('btnShowAll').addEventListener('click', clearFocusedIncident);
-  document.getElementById('btnToggleFlow')?.addEventListener('click', toggleFlowOverlay);
+  document.getElementById('btnAnalyticsAll')?.addEventListener('click', () => loadTrendsData('ALL'));
   document.getElementById('searchInput').addEventListener('input', renderIncidentList);
   document.getElementById('tabLiveMap')?.addEventListener('click', () => switchDashboardView('map'));
   document.getElementById('tabAnalytics')?.addEventListener('click', () => switchDashboardView('analytics'));
@@ -661,7 +661,7 @@ function startAutoRefreshTimer() {
     if (refreshCountdown <= 0) {
       loadDashboardData(currentCity);
       if (activeView === 'analytics') {
-        loadTrendsData(currentCity);
+        loadTrendsData(analyticsCityId);
       }
       resetRefreshTimer();
     }
@@ -712,10 +712,10 @@ async function loadDashboardData(cityId, { showListSkeleton = false } = {}) {
       throw new Error('API returned an unsuccessful response');
     }
 
-    const { kpi = {}, incidents = [], distribution = [] } = result.data;
+    const { kpi = {}, incidents = [], map_incidents = null, distribution = [] } = result.data;
     lastDashboardRefreshAt = Date.now();
     updateKPIs(kpi);
-    renderIncidents(incidents);
+    renderIncidents(incidents, map_incidents);
     updateChart(distribution);
     setDataMessage('');
   } catch (error) {
@@ -807,6 +807,10 @@ function updateKPIs(kpi) {
 function updateMapCityName() {
   const city = cities[currentCity];
   document.getElementById('mapCityName').textContent = city ? `· ${city.name}` : '';
+  const hotspotEl = document.querySelector('.map-hotspot');
+  if (hotspotEl) {
+    hotspotEl.hidden = currentCity === 'ALL';
+  }
 }
 
 function formatNumber(value, maximumFractionDigits = 1) {
@@ -943,7 +947,8 @@ function setFeatureHoverHighlight(incidentId, isHovered) {
     hoveredIncidentId = null;
   }
 
-  const feature = listFeatures.find(({ item }) => item.incident_id === incidentId);
+  const feature = mapFeatures.find(({ item }) => item.incident_id === incidentId)
+    || listFeatures.find(({ item }) => item.incident_id === incidentId);
   if (feature?.roadLine) {
     feature.roadLine.setStrokeWidth?.(isHovered ? 8.5 : 5);
     feature.roadLine.setStrokeOpacity?.(isHovered ? 1 : 0.96);
@@ -957,95 +962,118 @@ function setFeatureHoverHighlight(incidentId, isHovered) {
   });
 }
 
-function renderIncidents(incidents) {
+function buildFeatureEntry(item) {
+  const { point, route } = getCoordinates(item);
+  if (!point) return null;
+
+  const color = safeColor(item.color_hex);
+  const layers = [];
+  let roadLine = null;
+  const bounds = route.length > 1 ? getRouteBounds(route) : null;
+
+  if (!map || !window.map4d) {
+    return { item, point, route, bounds, layers, roadLine };
+  }
+
+  if (route.length > 1) {
+    const path = route.map(([lat, lng]) => ({ lat, lng }));
+
+    const roadCasing = new window.map4d.Polyline({
+      path,
+      strokeColor: '#0f172a',
+      strokeWidth: 8,
+      strokeOpacity: 0.42,
+      clickable: false,
+      zIndex: 10
+    });
+    layers.push(roadCasing);
+
+    roadLine = new window.map4d.Polyline({
+      path,
+      strokeColor: color,
+      strokeWidth: 5,
+      strokeOpacity: 0.96,
+      clickable: true,
+      zIndex: 20
+    });
+    roadLine.onClick = () => {
+      lastOverlayClickAt = Date.now();
+      selectIncident(item.incident_id, { toggle: false });
+    };
+    roadLine.onMouseOver = () => {
+      roadLine.setStrokeWidth?.(7);
+      roadLine.setStrokeOpacity?.(1);
+    };
+    roadLine.onMouseOut = () => {
+      const listHovered = hoveredIncidentId === item.incident_id;
+      roadLine.setStrokeWidth?.(listHovered ? 8.5 : 5);
+      roadLine.setStrokeOpacity?.(listHovered ? 1 : 0.96);
+    };
+    layers.push(roadLine);
+
+    const incidentType = Number(item.incident_type);
+    if ([7, 8, 9].includes(incidentType)) {
+      const midPoint = route[Math.floor(route.length / 2)];
+      const closureMarker = createSymbolMarker(
+        midPoint,
+        'closure',
+        'M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2L12 3zm0 5v5m0 3h.01',
+        item
+      );
+      layers.push(closureMarker);
+    } else if (incidentType === 1) {
+      const accidentMarker = createSymbolMarker(
+        route[0],
+        'accident',
+        'M12 8v4m0 4h.01M10.3 3.8 2.5 18a2 2 0 0 0 1.8 3h15.4a2 2 0 0 0 1.8-3l-7.8-14.2a2 2 0 0 0-3.4 0z',
+        item
+      );
+      layers.push(accidentMarker);
+    }
+  } else {
+    const pointMarker = createPointDotMarker(point, color, item);
+    layers.push(pointMarker);
+  }
+
+  return { item, point, route, bounds, layers, roadLine };
+}
+
+function renderIncidents(incidents, mapIncidents = null) {
   const popupWasOpen = popupOpen;
   hoveredIncidentId = null;
   closeIncidentPopups();
   allIncidents = Array.isArray(incidents) ? incidents : [];
+  allMapIncidents = Array.isArray(mapIncidents) ? mapIncidents : allIncidents;
   clearMapOverlays();
   listFeatures = [];
+  mapFeatures = [];
 
+  const featureByKey = new Map();
   allIncidents.forEach((item) => {
-    const { point, route } = getCoordinates(item);
-    if (!point) return;
-
-    const color = safeColor(item.color_hex);
-    const layers = [];
-    let roadLine = null;
-    let bounds = route.length > 1 ? getRouteBounds(route) : null;
-
-    if (!map || !window.map4d) {
-      listFeatures.push({ item, point, route, bounds, layers, roadLine });
-      return;
-    }
-
-    if (route.length > 1) {
-      const path = route.map(([lat, lng]) => ({ lat, lng }));
-
-      const roadCasing = new window.map4d.Polyline({
-        path,
-        strokeColor: '#0f172a',
-        strokeWidth: 8,
-        strokeOpacity: 0.42,
-        clickable: false,
-        zIndex: 10
-      });
-      layers.push(roadCasing);
-
-      roadLine = new window.map4d.Polyline({
-        path,
-        strokeColor: color,
-        strokeWidth: 5,
-        strokeOpacity: 0.96,
-        clickable: true,
-        zIndex: 20
-      });
-      roadLine.onClick = () => selectIncident(item.incident_id, { toggle: false });
-      roadLine.onMouseOver = () => {
-        roadLine.setStrokeWidth?.(7);
-        roadLine.setStrokeOpacity?.(1);
-      };
-      roadLine.onMouseOut = () => {
-        const listHovered = hoveredIncidentId === item.incident_id;
-        roadLine.setStrokeWidth?.(listHovered ? 8.5 : 5);
-        roadLine.setStrokeOpacity?.(listHovered ? 1 : 0.96);
-      };
-      layers.push(roadLine);
-
-      const incidentType = Number(item.incident_type);
-      if ([7, 8, 9].includes(incidentType)) {
-        const midPoint = route[Math.floor(route.length / 2)];
-        const closureMarker = createSymbolMarker(
-          midPoint,
-          'closure',
-          'M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2L12 3zm0 5v5m0 3h.01',
-          item
-        );
-        layers.push(closureMarker);
-      } else if (incidentType === 1) {
-        const accidentMarker = createSymbolMarker(
-          route[0],
-          'accident',
-          'M12 8v4m0 4h.01M10.3 3.8 2.5 18a2 2 0 0 0 1.8 3h15.4a2 2 0 0 0 1.8-3l-7.8-14.2a2 2 0 0 0-3.4 0z',
-          item
-        );
-        layers.push(accidentMarker);
-      }
-    } else {
-      const pointMarker = createPointDotMarker(point, color, item);
-      layers.push(pointMarker);
-    }
-
-    listFeatures.push({ item, point, route, bounds, layers, roadLine });
+    const feature = buildFeatureEntry(item);
+    if (!feature) return;
+    listFeatures.push(feature);
+    mapFeatures.push(feature);
+    featureByKey.set(`${item.city_id || ''}_${item.incident_id}`, feature);
   });
 
-  if (focusedId !== null && !listFeatures.some(({ item }) => item.incident_id === focusedId)) {
+  allMapIncidents.forEach((item) => {
+    const key = `${item.city_id || ''}_${item.incident_id}`;
+    if (featureByKey.has(key)) return;
+    const feature = buildFeatureEntry(item);
+    if (!feature) return;
+    mapFeatures.push(feature);
+    featureByKey.set(key, feature);
+  });
+
+  if (focusedId !== null && !mapFeatures.some(({ item }) => item.incident_id === focusedId)) {
     focusedId = null;
   }
 
   applyFocus();
   if (focusedId !== null && popupWasOpen) {
-    const focused = listFeatures.find(({ item }) => item.incident_id === focusedId);
+    const focused = mapFeatures.find(({ item }) => item.incident_id === focusedId)
+      || listFeatures.find(({ item }) => item.incident_id === focusedId);
     if (focused) openIncidentPopup(focused);
   }
   renderIncidentList();
@@ -1062,7 +1090,10 @@ function createSymbolMarker(latLngArr, kind, svgPath, item) {
     anchor: { x: 0.5, y: 0.5 },
     zIndex: 30
   });
-  marker.onClick = () => selectIncident(item.incident_id, { toggle: false });
+  marker.onClick = () => {
+    lastOverlayClickAt = Date.now();
+    selectIncident(item.incident_id, { toggle: false });
+  };
   return marker;
 }
 
@@ -1078,7 +1109,10 @@ function createPointDotMarker(latLngArr, color, item) {
     anchor: { x: 0.5, y: 0.5 },
     zIndex: 25
   });
-  marker.onClick = () => selectIncident(item.incident_id, { toggle: false });
+  marker.onClick = () => {
+    lastOverlayClickAt = Date.now();
+    selectIncident(item.incident_id, { toggle: false });
+  };
   return marker;
 }
 
@@ -1091,7 +1125,8 @@ function createMarkerIconView(className, content, item, style = '') {
 }
 
 function selectIncident(incidentId, { toggle = false, keyboard = false } = {}) {
-  const selected = listFeatures.find(({ item }) => item.incident_id === incidentId);
+  const selected = listFeatures.find(({ item }) => item.incident_id === incidentId)
+    || mapFeatures.find(({ item }) => item.incident_id === incidentId);
   if (!selected) return;
 
   if (toggle && focusedId === incidentId) {
@@ -1113,7 +1148,7 @@ function selectIncident(incidentId, { toggle = false, keyboard = false } = {}) {
   const targetZoom = currentZoom > baseZoom ? Math.min(16.5, currentZoom) : baseZoom;
 
   moveMapCamera(center, targetZoom, true, {
-    duration: 680,
+    duration: 580,
     onComplete: () => {
       if (focusedId === incidentId) {
         openIncidentPopup(selected);
@@ -1134,7 +1169,7 @@ function clearFocusedIncident() {
   renderIncidentList();
   const city = cities[currentCity];
   if (city) {
-    moveMapCamera({ lat: city.center[0], lng: city.center[1] }, city.zoom, true, { duration: 680 });
+    moveMapCamera({ lat: city.center[0], lng: city.center[1] }, city.zoom, true, { duration: 580 });
   }
 }
 
@@ -1162,7 +1197,8 @@ function openIncidentPopup(feature) {
 function applyFocus() {
   clearMapOverlays();
   let focusedFeature = null;
-  listFeatures.forEach((feature) => {
+  const sourceFeatures = mapFeatures.length > 0 ? mapFeatures : listFeatures;
+  sourceFeatures.forEach((feature) => {
     const { item, layers } = feature;
     if (!filterAllows(item)) return;
     if (focusedId === null || item.incident_id === focusedId) {
@@ -1210,10 +1246,7 @@ function renderIncidentList() {
     if (!query) return true;
     return `${cleanRoadName(item.road_from)} ${cleanRoadName(item.road_to)}`.toLocaleLowerCase('vi').includes(query);
   });
-  const selected = listFeatures.find(({ item }) => item.incident_id === focusedId);
-  const display = selected
-    ? [selected, ...visible.filter(({ item }) => item.incident_id !== focusedId)]
-    : visible;
+  const display = visible;
 
   list.replaceChildren();
   display.forEach(({ item }, index) => {
@@ -1372,23 +1405,32 @@ function switchDashboardView(view) {
   document.getElementById('tabLiveMap')?.setAttribute('aria-selected', String(!isAnalytics));
   document.getElementById('tabAnalytics')?.setAttribute('aria-selected', String(isAnalytics));
 
+  const kpiGrid = document.querySelector('.kpi-grid');
   const liveMapView = document.getElementById('liveMapView');
   const analyticsView = document.getElementById('analyticsView');
+  if (kpiGrid) kpiGrid.hidden = isAnalytics;
   if (liveMapView) liveMapView.hidden = isAnalytics;
   if (analyticsView) analyticsView.hidden = !isAnalytics;
 
   if (isAnalytics) {
-    loadTrendsData(currentCity);
+    analyticsCityId = currentCity;
+    loadTrendsData(analyticsCityId);
   }
 }
 
 async function loadTrendsData(cityId) {
+  analyticsCityId = cityId;
   const reqId = ++trendsRequestSequence;
   const cityMeta = cities[cityId];
-  const trendCityEl = document.getElementById('trendCityName');
-  if (trendCityEl) {
-    trendCityEl.textContent = cityMeta ? `· ${cityMeta.name}` : `· ${cityId}`;
-  }
+  const labelText = cityMeta ? `· ${cityMeta.name}` : `· ${cityId}`;
+
+  ['trendCityName', 'severityCityName', 'topRoadsCityName'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = labelText;
+  });
+
+  const btnAll = document.getElementById('btnAnalyticsAll');
+  if (btnAll) btnAll.hidden = cityId === 'ALL';
 
   try {
     const result = await fetchJson(`/api/trends?city_id=${encodeURIComponent(cityId)}&hours=24`);
@@ -1398,11 +1440,15 @@ async function loadTrendsData(cityId) {
     }
     renderHourlyTrendChart(result.data.hourly || []);
     renderCityComparison(result.data.city_comparison || []);
+    renderSeverityChart(result.data.severity_breakdown || []);
+    renderTopRoadsChart(result.data.top_roads || []);
   } catch (error) {
     if (reqId !== trendsRequestSequence) return;
     console.error('Không thể tải dữ liệu xu hướng:', error);
     renderHourlyTrendChart([]);
     renderCityComparison([]);
+    renderSeverityChart([]);
+    renderTopRoadsChart([]);
   }
 }
 
@@ -1423,41 +1469,53 @@ function renderHourlyTrendChart(hourly) {
     return;
   }
 
-  const labels = rows.map((r) => `${r.hour_label || `${r.hour_key}:00`} (${String(r.date_key || '').slice(5)})`);
+  const labels = rows.map((r) => r.hour_label || `${String(r.hour_key).padStart(2, '0')}:00`);
   const counts = rows.map((r) => Number(r.total_incidents) || 0);
   const avgDelays = rows.map((r) => Number(r.avg_delay_minutes) || 0);
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ctx = canvas.getContext('2d');
+  const areaGradient = ctx.createLinearGradient(0, 0, 0, canvas.clientHeight || 240);
+  areaGradient.addColorStop(0, 'rgba(30, 64, 175, 0.34)');
+  areaGradient.addColorStop(1, 'rgba(30, 64, 175, 0.02)');
 
   if (hourlyTrendChart) {
     hourlyTrendChart.data.labels = labels;
     hourlyTrendChart.data.datasets[0].data = counts;
+    hourlyTrendChart.data.datasets[0].backgroundColor = areaGradient;
     hourlyTrendChart.data.datasets[1].data = avgDelays;
     hourlyTrendChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
     hourlyTrendChart.update(prefersReducedMotion ? 'none' : undefined);
     return;
   }
 
-  hourlyTrendChart = new Chart(canvas.getContext('2d'), {
+  hourlyTrendChart = new Chart(ctx, {
+    type: 'line',
     data: {
       labels,
       datasets: [
         {
-          type: 'bar',
           label: 'Số sự cố',
           data: counts,
-          backgroundColor: 'rgba(30, 64, 175, 0.72)',
-          borderRadius: 6,
+          borderColor: '#1e40af',
+          backgroundColor: areaGradient,
+          fill: true,
+          borderWidth: 2.5,
+          tension: 0.35,
+          pointRadius: 2.5,
+          pointHoverRadius: 5,
           yAxisID: 'y'
         },
         {
-          type: 'line',
           label: 'Độ trễ TB (phút)',
           data: avgDelays,
           borderColor: '#ea2027',
-          backgroundColor: 'rgba(234, 32, 39, 0.14)',
-          borderWidth: 2.5,
-          tension: 0.3,
-          pointRadius: 3,
+          backgroundColor: 'rgba(234, 32, 39, 0.08)',
+          borderDash: [5, 4],
+          fill: false,
+          borderWidth: 2,
+          tension: 0.35,
+          pointRadius: 2,
+          pointHoverRadius: 4,
           yAxisID: 'y1'
         }
       ]
@@ -1468,10 +1526,10 @@ function renderHourlyTrendChart(hourly) {
       animation: prefersReducedMotion ? false : { duration: 400 },
       interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { position: 'top', labels: { boxWidth: 12, font: { size: 12 } } }
+        legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11.5 } } }
       },
       scales: {
-        x: { grid: { display: false }, ticks: { maxRotation: 45, font: { size: 11 } } },
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 12, maxRotation: 0, font: { size: 10.5 } } },
         y: {
           type: 'linear',
           position: 'left',
@@ -1512,13 +1570,23 @@ function renderCityComparison(comparison) {
 
   const labels = rows.map((r) => r.city_name || r.city_id);
   const counts = rows.map((r) => Number(r.total_incidents) || 0);
-  const bgColors = rows.map((r) => (r.city_id === currentCity ? '#1e40af' : '#94a3b8'));
+  const bgColors = rows.map((r) => (r.city_id === analyticsCityId ? '#1e40af' : '#94a3b8'));
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const selectAnalyticsCity = (cityId) => {
+    if (!cityId) return;
+    loadTrendsData(cityId);
+  };
 
   if (cityComparisonChart) {
     cityComparisonChart.data.labels = labels;
     cityComparisonChart.data.datasets[0].data = counts;
     cityComparisonChart.data.datasets[0].backgroundColor = bgColors;
+    cityComparisonChart.options.onClick = (_event, elements) => {
+      if (!elements || elements.length === 0) return;
+      const clickedRow = rows[elements[0].index];
+      if (clickedRow) selectAnalyticsCity(clickedRow.city_id);
+    };
     cityComparisonChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
     cityComparisonChart.update(prefersReducedMotion ? 'none' : undefined);
   } else {
@@ -1538,6 +1606,11 @@ function renderCityComparison(comparison) {
         responsive: true,
         maintainAspectRatio: false,
         animation: prefersReducedMotion ? false : { duration: 400 },
+        onClick(_event, elements) {
+          if (!elements || elements.length === 0) return;
+          const clickedRow = rows[elements[0].index];
+          if (clickedRow) selectAnalyticsCity(clickedRow.city_id);
+        },
         plugins: { legend: { display: false } },
         scales: {
           x: { beginAtZero: true },
@@ -1553,16 +1626,16 @@ function renderCityComparison(comparison) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'comparison-row-btn';
-    btn.setAttribute('aria-current', String(row.city_id === currentCity));
+    btn.setAttribute('aria-current', String(row.city_id === analyticsCityId));
 
     const left = document.createElement('div');
     left.style.minWidth = '0';
     const title = document.createElement('div');
     title.className = 'comparison-city';
-    title.textContent = `${row.city_name || row.city_id} (${row.city_id})`;
+    title.textContent = row.city_name || row.city_id;
     const meta = document.createElement('div');
     meta.className = 'comparison-meta';
-    meta.textContent = `Trễ TB ${formatNumber(row.avg_delay_minutes || 0, 1)} phút · ${formatNumber(row.total_length_km || 0, 1)} km${row.last_updated_short ? ` · ${row.last_updated_short}` : ''}`;
+    meta.textContent = `Trễ TB ${formatNumber(row.avg_delay_minutes || 0, 1)} phút · ${formatNumber(row.total_length_km || 0, 1)} km`;
     left.append(title, meta);
 
     const badge = document.createElement('span');
@@ -1570,26 +1643,146 @@ function renderCityComparison(comparison) {
     badge.textContent = `${formatNumber(row.total_incidents || 0, 0)} sự cố`;
 
     btn.append(left, badge);
-    btn.addEventListener('click', () => {
-      const select = document.getElementById('citySelect');
-      if (select && select.value !== row.city_id) {
-        select.value = row.city_id;
-        currentCity = row.city_id;
-        focusedId = null;
-        closeIncidentPopups();
-        updateMapCityName();
-        clearMapOverlays();
-        document.getElementById('btnShowAll').hidden = true;
-        const cityMeta = cities[currentCity];
-        if (cityMeta) {
-          moveMapCamera({ lat: cityMeta.center[0], lng: cityMeta.center[1] }, cityMeta.zoom, true, { flyArc: true });
-        }
-        loadDashboardData(currentCity, { showListSkeleton: true });
-        resetRefreshTimer();
-      }
-      switchDashboardView('map');
-    });
+    btn.addEventListener('click', () => selectAnalyticsCity(row.city_id));
     li.appendChild(btn);
     listEl.appendChild(li);
+  });
+}
+
+function renderSeverityChart(breakdown) {
+  const canvas = document.getElementById('severityChart');
+  const emptyEl = document.getElementById('severityEmpty');
+  if (!canvas || !emptyEl) return;
+
+  const rows = Array.isArray(breakdown) ? breakdown : [];
+  const hasAny = rows.some((r) => Number(r.incident_count) > 0);
+  canvas.hidden = !hasAny;
+  emptyEl.hidden = hasAny;
+
+  if (!hasAny) {
+    if (severityChart) {
+      severityChart.destroy();
+      severityChart = null;
+    }
+    return;
+  }
+
+  const labels = rows.map((r) => r.label || r.severity);
+  const counts = rows.map((r) => Number(r.incident_count) || 0);
+  const colors = rows.map((r) => safeColor(r.color_hex));
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (severityChart) {
+    severityChart.data.labels = labels;
+    severityChart.data.datasets[0].data = counts;
+    severityChart.data.datasets[0].backgroundColor = colors;
+    severityChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
+    severityChart.update(prefersReducedMotion ? 'none' : undefined);
+    return;
+  }
+
+  severityChart = new Chart(canvas.getContext('2d'), {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [{
+        label: 'Số sự cố',
+        data: counts,
+        backgroundColor: colors,
+        borderRadius: 8
+      }]
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: prefersReducedMotion ? false : { duration: 400 },
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { beginAtZero: true, ticks: { precision: 0 } },
+        y: { grid: { display: false }, ticks: { font: { size: 11.5 } } }
+      }
+    }
+  });
+}
+
+function renderTopRoadsChart(topRoads) {
+  const canvas = document.getElementById('topRoadsChart');
+  const emptyEl = document.getElementById('topRoadsEmpty');
+  if (!canvas || !emptyEl) return;
+
+  const rows = Array.isArray(topRoads) ? topRoads : [];
+  canvas.hidden = rows.length === 0;
+  emptyEl.hidden = rows.length > 0;
+
+  if (rows.length === 0) {
+    if (topRoadsChart) {
+      topRoadsChart.destroy();
+      topRoadsChart = null;
+    }
+    return;
+  }
+
+  const labels = rows.map((r) => {
+    const road = cleanRoadName(r.road_from) || cleanRoadName(r.road_to) || 'Tuyến đường chưa rõ';
+    const prefix = analyticsCityId === 'ALL' && r.city_name ? `${r.city_name}: ` : '';
+    const full = `${prefix}${road}`;
+    return full.length > 34 ? `${full.slice(0, 33)}…` : full;
+  });
+  const delays = rows.map((r) => Number(r.delay_minutes) || 0);
+  const colors = rows.map((r) => safeColor(r.color_hex));
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const tooltipCallbacks = {
+    title(items) {
+      const idx = items?.[0]?.dataIndex ?? 0;
+      const r = rows[idx] || {};
+      const fromName = cleanRoadName(r.road_from) || 'Không rõ';
+      const toName = cleanRoadName(r.road_to);
+      const cityPrefix = r.city_name ? `[${r.city_name}] ` : '';
+      return `${cityPrefix}${fromName}${toName ? ` → ${toName}` : ''}`;
+    },
+    label(context) {
+      const r = rows[context.dataIndex] || {};
+      const typeVi = localizeIncidentType(r.type_label) || 'Sự cố';
+      return `Trễ ${formatNumber(r.delay_minutes || 0, 1)} phút · ${formatNumber(r.length_km || 0, 2)} km (${typeVi})`;
+    }
+  };
+
+  if (topRoadsChart) {
+    topRoadsChart.data.labels = labels;
+    topRoadsChart.data.datasets[0].data = delays;
+    topRoadsChart.data.datasets[0].backgroundColor = colors;
+    topRoadsChart.options.plugins.tooltip.callbacks = tooltipCallbacks;
+    topRoadsChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
+    topRoadsChart.update(prefersReducedMotion ? 'none' : undefined);
+    return;
+  }
+
+  topRoadsChart = new Chart(canvas.getContext('2d'), {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [{
+        label: 'Thời gian trễ (phút)',
+        data: delays,
+        backgroundColor: colors,
+        borderRadius: 8
+      }]
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: prefersReducedMotion ? false : { duration: 400 },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: tooltipCallbacks }
+      },
+      scales: {
+        x: { beginAtZero: true, title: { display: true, text: 'Phút trễ' } },
+        y: { grid: { display: false }, ticks: { font: { size: 11 } } }
+      }
+    }
   });
 }
