@@ -4,21 +4,15 @@ Provides RESTful APIs for cities, live incidents, KPIs, and status.
 Includes Google Maps-like traffic severity color tagging and Auto-refresh support.
 """
 
-import base64
-from collections import OrderedDict
 import logging
-import math
 import os
-import threading
-import time
 from typing import Optional
-from fastapi import FastAPI, HTTPException, Path as ApiPath, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse
 from pathlib import Path
-import requests
 
 from web.database import (
     check_db_health,
@@ -36,30 +30,6 @@ from web.on_demand import ensure_city_fresh
 logger = logging.getLogger("TrafficAPI")
 
 BASE_DIR = Path(__file__).resolve().parent
-
-TRANSPARENT_1X1_PNG = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
-)
-TILE_CACHE_MAX_ENTRIES = 512
-TILE_CACHE_TTL_SECONDS = 120.0
-_tile_cache: "OrderedDict[tuple[int, int, int], tuple[float, bytes]]" = OrderedDict()
-_tile_cache_lock = threading.Lock()
-
-
-def _tile_to_bbox(z: int, x: int, y: int) -> tuple[float, float, float, float]:
-    """Convert Web Mercator slippy tile (z, x, y) to (min_lat, max_lat, min_lon, max_lon)."""
-    n = 2.0 ** z
-    min_lon = x / n * 360.0 - 180.0
-    max_lon = (x + 1) / n * 360.0 - 180.0
-    max_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n))))
-    min_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (y + 1) / n))))
-    return min_lat, max_lat, min_lon, max_lon
-
-
-def _tile_intersects_vietnam(z: int, x: int, y: int) -> bool:
-    """Return True if tile overlaps Vietnam broad bbox (7.0..24.5N, 101.5..118.0E)."""
-    min_lat, max_lat, min_lon, max_lon = _tile_to_bbox(z, x, y)
-    return not (max_lat < 7.0 or min_lat > 24.5 or max_lon < 101.5 or min_lon > 118.0)
 
 app = FastAPI(
     title="Urban Traffic Intelligence API",
@@ -297,71 +267,6 @@ def api_get_map_config():
         "api_key": api_key,
         "version": os.getenv("MAP4D_SDK_VERSION", "2.4").strip() or "2.4"
     })
-
-
-@app.get("/api/traffic-tiles/{z}/{x}/{y}.png")
-def api_get_traffic_tile(
-    z: int = ApiPath(..., ge=5, le=18, description="Tile zoom level (5-18)"),
-    x: int = ApiPath(..., ge=0, description="Tile X coordinate"),
-    y: int = ApiPath(..., ge=0, description="Tile Y coordinate"),
-):
-    """Proxy TomTom Traffic Flow tiles for Vietnam with bounding-box guard and 120s LRU cache."""
-    max_coord = 1 << z
-    if x >= max_coord or y >= max_coord:
-        raise HTTPException(status_code=400, detail="Tile coordinates out of range")
-
-    if not _tile_intersects_vietnam(z, x, y):
-        return Response(
-            content=TRANSPARENT_1X1_PNG,
-            media_type="image/png",
-            headers={"Cache-Control": "public, max-age=86400"},
-        )
-
-    cache_key = (z, x, y)
-    now_mono = time.monotonic()
-    with _tile_cache_lock:
-        cached = _tile_cache.get(cache_key)
-        if cached is not None:
-            expires_at, payload = cached
-            if now_mono < expires_at:
-                _tile_cache.move_to_end(cache_key)
-                return Response(
-                    content=payload,
-                    media_type="image/png",
-                    headers={"Cache-Control": "public, max-age=120"},
-                )
-            _tile_cache.pop(cache_key, None)
-
-    api_key = os.getenv("TOMTOM_API_KEY", "").strip()
-    if not api_key:
-        return Response(
-            content=TRANSPARENT_1X1_PNG,
-            media_type="image/png",
-            headers={"Cache-Control": "public, max-age=30"},
-        )
-
-    tile_url = f"https://api.tomtom.com/maps/orbis/traffic/tile/flow/{z}/{x}/{y}.png"
-    try:
-        resp = requests.get(tile_url, params={"apiVersion": "1", "key": api_key}, timeout=8)
-        if resp.status_code == 200 and resp.content:
-            with _tile_cache_lock:
-                _tile_cache[cache_key] = (time.monotonic() + TILE_CACHE_TTL_SECONDS, resp.content)
-                _tile_cache.move_to_end(cache_key)
-                while len(_tile_cache) > TILE_CACHE_MAX_ENTRIES:
-                    _tile_cache.popitem(last=False)
-            return Response(
-                content=resp.content,
-                media_type="image/png",
-                headers={"Cache-Control": "public, max-age=120"},
-            )
-    except Exception as exc:
-        logger.debug("Traffic tile proxy fallback for %s/%s/%s: %s", z, x, y, exc)
-
-    return Response(
-        content=TRANSPARENT_1X1_PNG,
-        media_type="image/png",
-        headers={"Cache-Control": "public, max-age=30"},
-    )
 
 if __name__ == "__main__":
     import uvicorn
