@@ -890,12 +890,47 @@ function clearFocusPulse() {
   }
 }
 
+function getFeatureAnchorPoint(feature) {
+  const route = feature?.route;
+  if (Array.isArray(route) && route.length >= 2) {
+    const segmentLengths = [];
+    let totalLength = 0;
+    for (let i = 0; i < route.length - 1; i += 1) {
+      const [lat1, lng1] = route[i];
+      const [lat2, lng2] = route[i + 1];
+      const segLen = Math.hypot(lat2 - lat1, lng2 - lng1);
+      segmentLengths.push(segLen);
+      totalLength += segLen;
+    }
+    if (totalLength === 0) {
+      const mid = route[Math.floor(route.length / 2)];
+      return { lat: mid[0], lng: mid[1] };
+    }
+    const targetDist = totalLength / 2;
+    let walked = 0;
+    for (let i = 0; i < segmentLengths.length; i += 1) {
+      const segLen = segmentLengths[i];
+      if (walked + segLen >= targetDist) {
+        const ratio = segLen > 0 ? (targetDist - walked) / segLen : 0;
+        const [lat1, lng1] = route[i];
+        const [lat2, lng2] = route[i + 1];
+        return {
+          lat: lat1 + (lat2 - lat1) * ratio,
+          lng: lng1 + (lng2 - lng1) * ratio
+        };
+      }
+      walked += segLen;
+    }
+    const last = route[route.length - 1];
+    return { lat: last[0], lng: last[1] };
+  }
+  return { lat: feature.point[0], lng: feature.point[1] };
+}
+
 function showFocusPulse(feature) {
   clearFocusPulse();
   if (!map || !window.map4d || !feature) return;
-  const center = feature.bounds
-    ? feature.bounds.center
-    : { lat: feature.point[0], lng: feature.point[1] };
+  const center = getFeatureAnchorPoint(feature);
   const color = safeColor(feature.item?.color_hex);
 
   focusPulseMarker = new window.map4d.Marker({
@@ -1120,9 +1155,7 @@ function selectIncident(incidentId, { toggle = false, keyboard = false } = {}) {
   applyFocus();
   renderIncidentList();
 
-  const center = selected.bounds
-    ? selected.bounds.center
-    : { lat: selected.point[0], lng: selected.point[1] };
+  const center = getFeatureAnchorPoint(selected);
   const fitZoom = selected.bounds ? getBoundsZoom(selected.bounds, 64) : 15.5;
   const currentZoom = getCurrentCameraState()?.zoom ?? 12;
   const baseZoom = Math.min(16.2, Math.max(15, fitZoom));
@@ -1166,9 +1199,7 @@ function closeIncidentPopups() {
 
 function openIncidentPopup(feature) {
   if (!popupMarker || !map) return;
-  const popupPoint = feature.bounds
-    ? feature.bounds.center
-    : { lat: feature.point[0], lng: feature.point[1] };
+  const popupPoint = getFeatureAnchorPoint(feature);
 
   popupMarker.setPosition(popupPoint);
   popupMarker.setInfoWindow(buildPopup(feature.item));
