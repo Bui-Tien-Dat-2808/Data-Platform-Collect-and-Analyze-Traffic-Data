@@ -351,50 +351,23 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(trends_resp.json()["data"]["severity_breakdown"], sample_sev)
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
 
-    def test_traffic_tile_proxy_caches_vietnam_tile_and_guards_bounds(self):
-        with server._tile_cache_lock:
-            server._tile_cache.clear()
-
-        mock_resp = MagicMock(status_code=200, content=b"\x89PNG_FAKE_TILE")
-        with patch.dict(os.environ, {"TOMTOM_API_KEY": "dummy-tomtom-key"}, clear=False), \
-                patch("web.server.requests.get", return_value=mock_resp) as mock_get:
-            first = self.client.get("/api/traffic-tiles/12/3252/1802.png")
-            second = self.client.get("/api/traffic-tiles/12/3252/1802.png")
-
-        mock_get.assert_called_once_with(
-            "https://api.tomtom.com/maps/orbis/traffic/tile/flow/12/3252/1802.png",
-            params={"apiVersion": "1", "key": "dummy-tomtom-key"},
-            timeout=8,
-        )
-        self.assertEqual(first.status_code, 200)
-        self.assertEqual(first.headers.get("content-type"), "image/png")
-        self.assertEqual(first.content, b"\x89PNG_FAKE_TILE")
-        self.assertEqual(second.status_code, 200)
-        self.assertEqual(second.content, b"\x89PNG_FAKE_TILE")
-
-        with patch("web.server.requests.get") as mock_out_get:
-            outside = self.client.get("/api/traffic-tiles/12/0/0.png")
-
-        mock_out_get.assert_not_called()
-        self.assertEqual(outside.status_code, 200)
-        self.assertEqual(outside.headers.get("content-type"), "image/png")
-        self.assertEqual(outside.content, server.TRANSPARENT_1X1_PNG)
-
-        self.assertEqual(self.client.get("/api/traffic-tiles/3/0/0.png").status_code, 422)
-        self.assertEqual(self.client.get("/api/traffic-tiles/19/0/0.png").status_code, 422)
-        self.assertEqual(self.client.get("/api/traffic-tiles/5/99/0.png").status_code, 400)
-
-    def test_index_html_streamlined_ui_and_v84_assets(self):
+    def test_index_html_streamlined_ui_and_v85_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.4", html)
+        self.assertIn("/static/app.js?v=8.5", html)
         self.assertIn("severityChart", html)
         self.assertIn("topRoadsChart", html)
         self.assertIn("btnAnalyticsAll", html)
         self.assertIn("tabAnalytics", html)
         for removed_id in ('id="btnToggleFlow"', 'id="dataStatus"', 'id="refreshTimer"', 'id="btnRefresh"', 'id="kpiTime"'):
             self.assertNotIn(removed_id, html)
+
+    def test_static_app_js_removes_flow_tile_overlay(self):
+        response = self.client.get("/static/app.js")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("traffic-tiles", response.text)
+        self.assertNotIn("createFlowTileOverlay", response.text)
 
     def test_security_headers_attached_to_responses(self):
         response = self.client.get("/api/health")

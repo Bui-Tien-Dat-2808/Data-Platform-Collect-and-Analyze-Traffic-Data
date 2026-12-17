@@ -1,7 +1,6 @@
 const REFRESH_INTERVAL_SECONDS = 60;
 
 let map = null;
-let flowTileOverlay = null;
 let activeMapOverlays = [];
 let popupMarker = null;
 let popupOpen = false;
@@ -315,23 +314,6 @@ async function loadCitiesConfig() {
   }
 }
 
-function createFlowTileOverlay() {
-  if (!map || !window.map4d) return;
-  const origin = window.location.origin;
-  const tileConfig = {
-    getUrl: (x, y, zoom) => `${origin}/api/traffic-tiles/${zoom}/${x}/${y}.png`,
-    zIndex: 5,
-    opacity: 0.85,
-    visible: true
-  };
-  if (typeof window.map4d.TileOverlay === 'function') {
-    flowTileOverlay = new window.map4d.TileOverlay(tileConfig);
-    flowTileOverlay.setMap(map);
-  } else if (typeof map.addTileOverlay === 'function') {
-    flowTileOverlay = map.addTileOverlay(tileConfig);
-  }
-}
-
 function initMap() {
   const defaultCity = cities[currentCity];
   map = new window.map4d.Map(document.getElementById('map'), {
@@ -340,7 +322,6 @@ function initMap() {
     controls: false
   });
   updateMapCityName();
-  createFlowTileOverlay();
   const mapElement = document.getElementById('map');
   if (!mapElement.dataset.listenersBound) {
     mapElement.dataset.listenersBound = 'true';
@@ -396,7 +377,7 @@ function initMap() {
 
   map.addListener('click', () => {
     if (focusedId !== null && Date.now() - lastOverlayClickAt > 250) {
-      clearFocusedIncident();
+      clearFocusedIncident({ resetCamera: false });
     }
   });
 
@@ -515,8 +496,8 @@ function moveMapCamera(latLng, zoom, animate = true, options = {}) {
       Math.min(midBaseZoom - 0.8, 10.5 - Math.log2(Math.max(dist, 0.15) * 4))
     );
     arc = Math.max(0, midBaseZoom - desiredCruiseZoom);
-  } else if (start.zoom >= 13.5 && targetZoom >= 13.5 && dist > 0.015) {
-    arc = Math.min(1.6, dist * 25);
+  } else if (start.zoom >= 13 && targetZoom >= 13 && dist > 0.006) {
+    arc = Math.min(1.5, dist * 32);
   }
 
   const startTime = performance.now();
@@ -612,7 +593,7 @@ function setupEventListeners() {
     resetRefreshTimer();
   });
 
-  document.getElementById('btnShowAll').addEventListener('click', clearFocusedIncident);
+  document.getElementById('btnShowAll').addEventListener('click', () => clearFocusedIncident({ resetCamera: true }));
   document.getElementById('btnAnalyticsAll')?.addEventListener('click', () => loadTrendsData('ALL'));
   document.getElementById('searchInput').addEventListener('input', renderIncidentList);
   document.getElementById('tabLiveMap')?.addEventListener('click', () => switchDashboardView('map'));
@@ -1148,7 +1129,7 @@ function selectIncident(incidentId, { toggle = false, keyboard = false } = {}) {
   const targetZoom = currentZoom > baseZoom ? Math.min(16.5, currentZoom) : baseZoom;
 
   moveMapCamera(center, targetZoom, true, {
-    duration: 580,
+    duration: 680,
     onComplete: () => {
       if (focusedId === incidentId) {
         openIncidentPopup(selected);
@@ -1162,14 +1143,16 @@ function selectIncident(incidentId, { toggle = false, keyboard = false } = {}) {
   }
 }
 
-function clearFocusedIncident() {
+function clearFocusedIncident({ resetCamera = true } = {}) {
   focusedId = null;
   closeIncidentPopups();
   applyFocus();
   renderIncidentList();
-  const city = cities[currentCity];
-  if (city) {
-    moveMapCamera({ lat: city.center[0], lng: city.center[1] }, city.zoom, true, { duration: 580 });
+  if (resetCamera) {
+    const city = cities[currentCity];
+    if (city) {
+      moveMapCamera({ lat: city.center[0], lng: city.center[1] }, city.zoom, true, { duration: 580 });
+    }
   }
 }
 
