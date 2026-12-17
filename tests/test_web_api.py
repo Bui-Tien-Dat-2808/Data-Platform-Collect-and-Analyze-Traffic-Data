@@ -351,11 +351,11 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(trends_resp.json()["data"]["severity_breakdown"], sample_sev)
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
 
-    def test_index_html_streamlined_ui_and_v85_assets(self):
+    def test_index_html_streamlined_ui_and_v86_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.5", html)
+        self.assertIn("/static/app.js?v=8.6", html)
         self.assertIn("severityChart", html)
         self.assertIn("topRoadsChart", html)
         self.assertIn("btnAnalyticsAll", html)
