@@ -850,3 +850,144 @@ def get_incident_lifecycle_summary(city_id: str) -> Dict[str, Any]:
 
     return _run_query(_query)
 
+
+def get_city_weather(city_id: str) -> Optional[Dict[str, Any]]:
+    """Retrieve latest OpenWeatherMap observation for city_id (or None for 'ALL'/missing)."""
+    normalized_id = str(city_id).strip().upper()
+    if normalized_id == "ALL":
+        return None
+
+    query = """
+        SELECT
+            city_id,
+            ROUND(temp_c::NUMERIC, 1)::FLOAT AS temp_c,
+            ROUND(feels_like_c::NUMERIC, 1)::FLOAT AS feels_like_c,
+            humidity_pct,
+            ROUND(wind_speed_ms::NUMERIC, 1)::FLOAT AS wind_speed_ms,
+            visibility_m,
+            ROUND(COALESCE(rain_1h_mm, 0)::NUMERIC, 1)::FLOAT AS rain_1h_mm,
+            weather_main,
+            weather_desc,
+            weather_icon,
+            ROUND(COALESCE(forecast_rain_3h_mm, 0)::NUMERIC, 1)::FLOAT AS forecast_rain_3h_mm,
+            ROUND(forecast_temp_3h_c::NUMERIC, 1)::FLOAT AS forecast_temp_3h_c,
+            forecast_weather_main,
+            TO_CHAR(observed_at_utc AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI:SS') AS observed_at_vn
+        FROM stg_weather_observations
+        WHERE city_id = %s
+        ORDER BY observed_at_utc DESC
+        LIMIT 1;
+    """
+
+    def _query(conn):
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT to_regclass('public.stg_weather_observations') IS NOT NULL AS exists;")
+            if not bool((cur.fetchone() or {}).get("exists")):
+                return None
+            cur.execute(query, (normalized_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    return _run_query(_query)
+
+
+def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
+    """Retrieve upcoming +1h..+3h ML congestion forecast from pred_traffic_forecast."""
+    normalized_id = str(city_id).strip().upper()
+    empty_result: Dict[str, Any] = {
+        "points": [],
+        "model_type": None,
+        "mae_incidents": None,
+        "weather_impact_note": None,
+        "risk_level": None,
+    }
+
+    single_city_query = """
+        WITH latest_per_horizon AS (
+            SELECT DISTINCT ON (horizon_hours)
+                forecast_for_vn,
+                horizon_hours,
+                predicted_incidents,
+                predicted_avg_delay_minutes,
+                risk_level,
+                weather_impact_note,
+                model_type,
+                mae_incidents,
+                generated_at_utc
+            FROM pred_traffic_forecast
+            WHERE city_id = %s
+              AND forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '30 minutes'
+            ORDER BY horizon_hours ASC, generated_at_utc DESC
+        )
+        SELECT
+            TO_CHAR(forecast_for_vn, 'YYYY-MM-DD HH24:MI') AS forecast_for_vn,
+            TO_CHAR(forecast_for_vn, 'HH24:00') AS hour_label,
+            horizon_hours::INT AS horizon_hours,
+            ROUND(COALESCE(predicted_incidents, 0)::NUMERIC, 1)::FLOAT AS predicted_incidents,
+            ROUND(COALESCE(predicted_avg_delay_minutes, 0)::NUMERIC, 1)::FLOAT AS predicted_avg_delay_minutes,
+            risk_level,
+            weather_impact_note,
+            model_type,
+            ROUND(mae_incidents::NUMERIC, 2)::FLOAT AS mae_incidents
+        FROM latest_per_horizon
+        ORDER BY horizon_hours ASC;
+    """
+
+    all_cities_query = """
+        WITH latest_city_horizon AS (
+            SELECT DISTINCT ON (city_id, horizon_hours)
+                city_id,
+                forecast_for_vn,
+                horizon_hours,
+                predicted_incidents,
+                predicted_avg_delay_minutes,
+                risk_level,
+                weather_impact_note,
+                model_type,
+                mae_incidents,
+                generated_at_utc
+            FROM pred_traffic_forecast
+            WHERE forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '30 minutes'
+            ORDER BY city_id ASC, horizon_hours ASC, generated_at_utc DESC
+        )
+        SELECT
+            TO_CHAR(MAX(forecast_for_vn), 'YYYY-MM-DD HH24:MI') AS forecast_for_vn,
+            TO_CHAR(MAX(forecast_for_vn), 'HH24:00') AS hour_label,
+            horizon_hours::INT AS horizon_hours,
+            ROUND(COALESCE(SUM(predicted_incidents), 0)::NUMERIC, 1)::FLOAT AS predicted_incidents,
+            ROUND(COALESCE(AVG(predicted_avg_delay_minutes), 0)::NUMERIC, 1)::FLOAT AS predicted_avg_delay_minutes,
+            MAX(risk_level) AS risk_level,
+            MAX(weather_impact_note) AS weather_impact_note,
+            MAX(model_type) AS model_type,
+            ROUND(AVG(mae_incidents)::NUMERIC, 2)::FLOAT AS mae_incidents
+        FROM latest_city_horizon
+        GROUP BY horizon_hours
+        ORDER BY horizon_hours ASC;
+    """
+
+    def _query(conn):
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT to_regclass('public.pred_traffic_forecast') IS NOT NULL AS exists;")
+            if not bool((cur.fetchone() or {}).get("exists")):
+                return dict(empty_result)
+            if normalized_id == "ALL":
+                cur.execute(all_cities_query)
+            else:
+                cur.execute(single_city_query, (normalized_id,))
+            rows = [dict(r) for r in cur.fetchall()]
+            if not rows:
+                return dict(empty_result)
+
+            risk_rank = {"Thấp": 1, "Trung bình": 2, "Cao": 3, "Rất cao": 4}
+            peak_row = max(rows, key=lambda r: risk_rank.get(str(r.get("risk_level") or ""), 0))
+            first = rows[0]
+            return {
+                "points": rows,
+                "model_type": first.get("model_type"),
+                "mae_incidents": first.get("mae_incidents"),
+                "weather_impact_note": peak_row.get("weather_impact_note") or first.get("weather_impact_note"),
+                "risk_level": peak_row.get("risk_level") or first.get("risk_level"),
+            }
+
+    return _run_query(_query)
+

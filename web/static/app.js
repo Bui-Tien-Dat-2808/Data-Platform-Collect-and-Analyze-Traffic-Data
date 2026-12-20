@@ -21,6 +21,7 @@ let mapFeatures = [];
 let focusedId = null;
 let lastOverlayClickAt = 0;
 let requestSequence = 0;
+let weatherRequestSequence = 0;
 let activeCategory = 'all';
 let activeCameraAnimId = null;
 let focusPulseMarker = null;
@@ -160,9 +161,10 @@ async function initializeDashboard() {
   setupEventListeners();
   const mapLoad = loadMap4dAndInitialize();
   const citiesLoad = loadCitiesConfig();
-  const dashboardLoad = citiesLoad.then(() =>
-    loadDashboardData(currentCity, { showListSkeleton: true })
-  );
+  const dashboardLoad = citiesLoad.then(() => {
+    loadWeatherChipForCity(currentCity);
+    return loadDashboardData(currentCity, { showListSkeleton: true });
+  });
   await Promise.all([dashboardLoad, mapLoad]);
   startAutoRefreshTimer();
 }
@@ -587,6 +589,7 @@ function setupEventListeners() {
       moveMapCamera({ lat: city.center[0], lng: city.center[1] }, city.zoom, true, { flyArc: true });
     }
     loadDashboardData(currentCity, { showListSkeleton: true });
+    loadWeatherChipForCity(currentCity);
     if (activeView === 'analytics') {
       loadTrendsData(analyticsCityId);
     }
@@ -707,6 +710,7 @@ async function loadDashboardData(cityId, { showListSkeleton = false } = {}) {
     renderIncidents(incidents, map_incidents);
     updateChart(distribution);
     setDataMessage('');
+    loadWeatherChipForCity(cityId);
   } catch (error) {
     if (requestId !== requestSequence) return;
     console.error('Không thể tải dữ liệu dashboard:', error);
@@ -1460,13 +1464,29 @@ async function loadTrendsData(cityId) {
   if (btnAll) btnAll.hidden = cityId === 'ALL';
 
   try {
-    const result = await fetchJson(`/api/trends?city_id=${encodeURIComponent(cityId)}&hours=24`);
+    const [trendsRes, weatherRes] = await Promise.allSettled([
+      fetchJson(`/api/trends?city_id=${encodeURIComponent(cityId)}&hours=24`),
+      fetchJson(`/api/weather-forecast?city_id=${encodeURIComponent(cityId)}`)
+    ]);
     if (reqId !== trendsRequestSequence) return;
+    if (trendsRes.status !== 'fulfilled') {
+      throw trendsRes.reason || new Error('Trends request failed');
+    }
+    const result = trendsRes.value;
     if (result.status !== 'success' || !result.data) {
       throw new Error('Trends API returned unsuccessful status');
     }
+    const wfData = weatherRes.status === 'fulfilled' && weatherRes.value?.status === 'success'
+      ? (weatherRes.value.data || {})
+      : {};
+    const forecast = wfData.forecast || null;
+    if (cityId === currentCity) {
+      renderMapWeatherChip(wfData.weather || null, cityId);
+    }
+
     renderLifecycleSummary(result.data.lifecycle || null);
-    renderHourlyTrendChart(result.data.hourly || []);
+    renderMlForecastBanner(forecast);
+    renderHourlyTrendChart(result.data.hourly || [], forecast);
     renderCityComparison(result.data.city_comparison || []);
     renderSeverityChart(result.data.severity_breakdown || []);
     renderTopRoadsChart(result.data.top_roads || []);
@@ -1474,11 +1494,125 @@ async function loadTrendsData(cityId) {
     if (reqId !== trendsRequestSequence) return;
     console.error('Không thể tải dữ liệu xu hướng:', error);
     renderLifecycleSummary(null);
-    renderHourlyTrendChart([]);
+    renderMlForecastBanner(null);
+    renderHourlyTrendChart([], null);
     renderCityComparison([]);
     renderSeverityChart([]);
     renderTopRoadsChart([]);
   }
+}
+
+async function loadWeatherChipForCity(cityId) {
+  const reqId = ++weatherRequestSequence;
+  if (!cityId || cityId === 'ALL') {
+    renderMapWeatherChip(null, cityId);
+    return;
+  }
+  try {
+    const result = await fetchJson(`/api/weather-forecast?city_id=${encodeURIComponent(cityId)}`);
+    if (reqId !== weatherRequestSequence || cityId !== currentCity) return;
+    renderMapWeatherChip(result?.data?.weather || null, cityId);
+  } catch (_err) {
+    if (reqId === weatherRequestSequence && cityId === currentCity) {
+      renderMapWeatherChip(null, cityId);
+    }
+  }
+}
+
+function getWeatherSvg(weatherMain, rainMm) {
+  const main = String(weatherMain || '').toLowerCase();
+  if (main.includes('thunder') || main.includes('storm')) {
+    return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path><path d="m13 13-2 4h4l-2 4"></path></svg>';
+  }
+  if (main.includes('rain') || main.includes('drizzle') || Number(rainMm) > 0) {
+    return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.9A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.24"></path><path d="M8 19v2m4-4v2m4-2v2"></path></svg>';
+  }
+  if (main.includes('cloud') || main.includes('mist') || main.includes('fog') || main.includes('haze')) {
+    return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>';
+}
+
+function renderMapWeatherChip(weather, cityId) {
+  const chip = document.getElementById('mapWeatherChip');
+  const iconEl = document.getElementById('mapWeatherIcon');
+  const textEl = document.getElementById('mapWeatherText');
+  if (!chip || !iconEl || !textEl) return;
+
+  if (!weather || cityId === 'ALL' || weather.temp_c === null || weather.temp_c === undefined) {
+    chip.hidden = true;
+    chip.className = 'weather-chip';
+    chip.removeAttribute('title');
+    return;
+  }
+
+  const temp = Math.round(Number(weather.temp_c));
+  const rawDesc = String(weather.weather_desc || weather.weather_main || '').trim();
+  const desc = rawDesc ? `${rawDesc.charAt(0).toUpperCase()}${rawDesc.slice(1)}` : 'Ổn định';
+  const rainMm = Number(weather.rain_1h_mm) || 0;
+  const main = String(weather.weather_main || '').toLowerCase();
+
+  chip.className = 'weather-chip';
+  if (main.includes('thunder') || main.includes('storm')) {
+    chip.classList.add('is-storm');
+  } else if (main.includes('rain') || main.includes('drizzle') || rainMm > 0) {
+    chip.classList.add('is-rain');
+  } else if (temp >= 34) {
+    chip.classList.add('is-hot');
+  }
+
+  iconEl.innerHTML = getWeatherSvg(weather.weather_main, rainMm);
+  textEl.textContent = `${temp}°C · ${desc}`;
+
+  const details = [];
+  if (weather.humidity_pct !== null && weather.humidity_pct !== undefined) {
+    details.push(`Độ ẩm ${weather.humidity_pct}%`);
+  }
+  details.push(`Mưa ${formatNumber(rainMm, 1)} mm/h`);
+  if (weather.wind_speed_ms !== null && weather.wind_speed_ms !== undefined) {
+    details.push(`Gió ${formatNumber(weather.wind_speed_ms, 1)} m/s`);
+  }
+  chip.title = details.join(' · ');
+  chip.hidden = false;
+}
+
+function renderMlForecastBanner(forecast) {
+  const banner = document.getElementById('mlForecastBanner');
+  const riskEl = document.getElementById('mlForecastRisk');
+  const noteEl = document.getElementById('mlForecastNote');
+  const modelEl = document.getElementById('mlForecastModel');
+  if (!banner || !riskEl || !noteEl || !modelEl) return;
+
+  const points = Array.isArray(forecast?.points) ? forecast.points : [];
+  if (points.length === 0) {
+    banner.hidden = true;
+    return;
+  }
+
+  const risk = String(forecast.risk_level || 'Trung bình');
+  riskEl.textContent = risk;
+  riskEl.className = 'forecast-risk';
+  const riskLower = risk.toLowerCase();
+  if (riskLower.includes('rất cao')) {
+    riskEl.classList.add('is-critical');
+  } else if (riskLower.includes('cao')) {
+    riskEl.classList.add('is-high');
+  } else if (riskLower.includes('trung')) {
+    riskEl.classList.add('is-medium');
+  } else {
+    riskEl.classList.add('is-low');
+  }
+
+  noteEl.textContent = forecast.weather_impact_note || '';
+  const modelRaw = String(forecast.model_type || '');
+  if (modelRaw.toLowerCase().includes('hist')) {
+    modelEl.textContent = forecast.mae_incidents != null
+      ? `HistGBT · MAE ${formatNumber(forecast.mae_incidents, 1)}`
+      : 'HistGBT';
+  } else {
+    modelEl.textContent = 'Baseline thời tiết';
+  }
+  banner.hidden = false;
 }
 
 function renderLifecycleSummary(lifecycle) {
@@ -1507,7 +1641,7 @@ function renderLifecycleSummary(lifecycle) {
   mttcEl.textContent = total > 0 && mttc > 0 ? `${formatNumber(mttc, 1)} phút` : '--';
 }
 
-function renderHourlyTrendChart(hourly) {
+function renderHourlyTrendChart(hourly, forecast = null) {
   const canvas = document.getElementById('hourlyTrendChart');
   const emptyEl = document.getElementById('hourlyTrendEmpty');
   if (!canvas || !emptyEl) return;
@@ -1524,9 +1658,24 @@ function renderHourlyTrendChart(hourly) {
     return;
   }
 
-  const labels = rows.map((r) => r.hour_label || `${String(r.hour_key).padStart(2, '0')}:00`);
-  const counts = rows.map((r) => Number(r.total_incidents) || 0);
-  const avgDelays = rows.map((r) => Number(r.avg_delay_minutes) || 0);
+  const observedLabels = rows.map((r) => r.hour_label || `${String(r.hour_key).padStart(2, '0')}:00`);
+  const observedCounts = rows.map((r) => Number(r.total_incidents) || 0);
+  const observedDelays = rows.map((r) => Number(r.avg_delay_minutes) || 0);
+
+  const forecastPoints = Array.isArray(forecast?.points) ? forecast.points : [];
+  const hasForecast = forecastPoints.length > 0;
+  const forecastLabels = forecastPoints.map((p) => p.hour_label || `+${p.horizon_hours}h`);
+  const labels = [...observedLabels, ...forecastLabels];
+  const counts = [...observedCounts, ...forecastLabels.map(() => null)];
+  const avgDelays = [...observedDelays, ...forecastLabels.map(() => null)];
+  const forecastSeries = hasForecast
+    ? [
+      ...Array(Math.max(0, observedCounts.length - 1)).fill(null),
+      observedCounts[observedCounts.length - 1],
+      ...forecastPoints.map((p) => Number(p.predicted_incidents) || 0)
+    ]
+    : [];
+
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const ctx = canvas.getContext('2d');
   const areaGradient = ctx.createLinearGradient(0, 0, 0, canvas.clientHeight || 240);
@@ -1538,6 +1687,10 @@ function renderHourlyTrendChart(hourly) {
     hourlyTrendChart.data.datasets[0].data = counts;
     hourlyTrendChart.data.datasets[0].backgroundColor = areaGradient;
     hourlyTrendChart.data.datasets[1].data = avgDelays;
+    if (hourlyTrendChart.data.datasets[2]) {
+      hourlyTrendChart.data.datasets[2].data = forecastSeries;
+      hourlyTrendChart.data.datasets[2].hidden = !hasForecast;
+    }
     hourlyTrendChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
     hourlyTrendChart.update(prefersReducedMotion ? 'none' : undefined);
     return;
@@ -1572,6 +1725,20 @@ function renderHourlyTrendChart(hourly) {
           pointRadius: 2,
           pointHoverRadius: 4,
           yAxisID: 'y1'
+        },
+        {
+          label: 'Dự báo ML',
+          data: forecastSeries,
+          borderColor: '#7c3aed',
+          backgroundColor: 'rgba(124, 58, 237, 0.12)',
+          borderDash: [6, 4],
+          fill: false,
+          borderWidth: 2.5,
+          tension: 0.35,
+          pointRadius: 3.5,
+          pointHoverRadius: 5.5,
+          hidden: !hasForecast,
+          yAxisID: 'y'
         }
       ]
     },
@@ -1581,7 +1748,14 @@ function renderHourlyTrendChart(hourly) {
       animation: prefersReducedMotion ? false : { duration: 400 },
       interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11.5 } } }
+        legend: {
+          position: 'top',
+          labels: {
+            boxWidth: 12,
+            font: { size: 11.5 },
+            filter: (item, chartData) => !chartData.datasets[item.datasetIndex]?.hidden
+          }
+        }
       },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 12, maxRotation: 0, font: { size: 10.5 } } },

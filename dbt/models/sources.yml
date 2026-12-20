@@ -12,3 +12,6 @@ sources:
 
       - name: stg_cities
         description: "Danh mục thành phố/tỉnh thành đồng bộ từ config/cities_config.json"
+
+      - name: stg_weather_observations
+        description: "Dữ liệu thời tiết và dự báo 3h từ OpenWeatherMap 2.5 API theo 63 tỉnh/thành"

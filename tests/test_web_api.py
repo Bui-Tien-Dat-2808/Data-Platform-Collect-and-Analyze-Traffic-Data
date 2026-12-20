@@ -176,10 +176,12 @@ class WebApiTests(unittest.TestCase):
             ("/api/kpi?city_id=HAN", "get_live_city_kpi"),
             ("/api/distribution?city_id=HAN", "get_incident_type_distribution"),
             ("/api/trends?city_id=HAN&hours=24", "get_city_hourly_trends"),
+            ("/api/weather-forecast?city_id=HAN", "get_city_weather"),
         ]
         for url, target_fn in endpoints:
             with self.subTest(url=url):
                 with patch.object(server, "ensure_city_fresh"), \
+                        patch.object(server, "ensure_weather_fresh"), \
                         patch.object(server, target_fn, side_effect=RuntimeError(leaked_secret)):
                     response = self.client.get(url)
 
@@ -248,11 +250,55 @@ class WebApiTests(unittest.TestCase):
         )
 
     def test_city_endpoints_reject_invalid_city_id(self):
-        for path in ("/api/dashboard", "/api/incidents", "/api/kpi", "/api/distribution", "/api/trends"):
+        for path in ("/api/dashboard", "/api/incidents", "/api/kpi", "/api/distribution", "/api/trends", "/api/weather-forecast"):
             for bad_id in ("A", "HAN;DROP"):
                 with self.subTest(path=path, city_id=bad_id):
                     response = self.client.get(f"{path}?city_id={bad_id}")
                     self.assertEqual(response.status_code, 422)
+
+    def test_weather_forecast_endpoint_returns_weather_and_ml_forecast(self):
+        sample_weather = {
+            "city_id": "HAN",
+            "temp_c": 26.5,
+            "rain_1h_mm": 0.0,
+            "weather_main": "Clouds",
+            "weather_desc": "mây rải rác",
+        }
+        sample_forecast = {
+            "points": [
+                {
+                    "forecast_for_vn": "2026-12-20 22:00:00",
+                    "horizon_hours": 1,
+                    "predicted_incidents": 85.0,
+                    "predicted_avg_delay_minutes": 4.2,
+                    "risk_level": "Cao",
+                }
+            ],
+            "model_type": "HistGradientBoostingRegressor",
+            "mae_incidents": 6.4,
+            "weather_impact_note": "Thời tiết khô ráo, ít ảnh hưởng giao thông",
+            "risk_level": "Cao",
+        }
+        with patch.object(server, "ensure_weather_fresh") as mock_fresh, \
+                patch.object(server, "get_city_weather", return_value=sample_weather) as mock_weather, \
+                patch.object(server, "get_city_ml_forecast", return_value=sample_forecast) as mock_fc:
+            response = self.client.get("/api/weather-forecast?city_id=han")
+
+        mock_fresh.assert_called_once_with("HAN")
+        mock_weather.assert_called_once_with("HAN")
+        mock_fc.assert_called_once_with("HAN")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "status": "success",
+                "city_id": "HAN",
+                "data": {
+                    "weather": sample_weather,
+                    "forecast": sample_forecast,
+                },
+            },
+        )
 
     def test_trends_endpoint_returns_hourly_and_city_comparison(self):
         sample_hourly = [
@@ -365,11 +411,13 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
         self.assertEqual(trends_resp.json()["data"]["lifecycle"], sample_lifecycle)
 
-    def test_index_html_streamlined_ui_and_v87_assets(self):
+    def test_index_html_streamlined_ui_and_v88_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.7", html)
+        self.assertIn("/static/app.js?v=8.8", html)
+        self.assertIn("mapWeatherChip", html)
+        self.assertIn("mlForecastBanner", html)
         self.assertIn("lifecycleSummaryBar", html)
         self.assertIn("lcMttc", html)
         self.assertIn("severityChart", html)

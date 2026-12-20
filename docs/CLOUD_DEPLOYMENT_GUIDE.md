@@ -75,10 +75,10 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
    ```text
    postgresql://<user>:<password>@<host>/<dbname>?sslmode=require
    ```
-4. **Hiểu cơ chế Retention 7 ngày (`RETENTION_DAYS=7`) & Bảng Lifecycle Vĩnh viễn:**
-   - Dữ liệu snapshot chi tiết (`stg_traffic_incidents`, `fact_traffic_incidents`, `stg_traffic_flow`, `fact_traffic_flow_15min`) tăng nhanh (~69 MB cho ~62,000 dòng), nếu lưu vô hạn sẽ chạm ngưỡng 500 MB Free trong vài tuần.
-   - Script `spark/jobs/prune_old_snapshots.py` (kết hợp `VACUUM ANALYZE`) sẽ tự động xóa bản ghi chi tiết cũ hơn `RETENTION_DAYS=7` ngày (luôn giữ lại snapshot mới nhất của mỗi tỉnh/điểm đo).
-   - Các bảng tổng hợp Gold vĩnh viễn gồm `fact_incident_lifecycle` (mô hình SCD Type 2 theo dõi `first_seen_utc`, `last_seen_utc`, `duration_minutes`, chỉ số **MTTC** giúp cắt giảm >80% dung lượng), `agg_hourly_incident_summary` và `fact_hourly_traffic_summary` **không bao giờ bị xóa**, giúp giữ nguyên dữ liệu lịch sử dài hạn mà tổng dung lượng DB luôn duy trì an toàn `< 250 MB`.
+4. **Hiểu cơ chế Retention 7 ngày (`RETENTION_DAYS=7`) & Bảng Lifecycle / Thời tiết / ML Vĩnh viễn:**
+   - Dữ liệu snapshot chi tiết (`stg_traffic_incidents`, `fact_traffic_incidents`, `stg_traffic_flow`, `fact_traffic_flow_15min`, `stg_weather_observations`) tăng nhanh theo chu kỳ 5–30 phút, nếu lưu vô hạn sẽ chạm ngưỡng 500 MB Free trong vài tuần.
+   - Script `spark/jobs/prune_old_snapshots.py` (kết hợp `VACUUM ANALYZE`) sẽ tự động xóa bản ghi chi tiết cũ hơn `RETENTION_DAYS=7` ngày (luôn giữ lại snapshot mới nhất của mỗi tỉnh/điểm đo) và giữ `pred_traffic_forecast` trong `2 ngày` gần nhất.
+   - Các bảng tổng hợp Gold vĩnh viễn gồm `fact_incident_lifecycle` (mô hình SCD Type 2 theo dõi `first_seen_utc`, `last_seen_utc`, `duration_minutes`, chỉ số **MTTC**), `agg_hourly_incident_summary`, `fact_hourly_traffic_summary`, `fact_weather_hourly`, `mart_traffic_weather_features` và `ml_model_metrics` **không bao giờ bị xóa**, giúp giữ nguyên dữ liệu lịch sử dài hạn và huấn luyện ML mà tổng dung lượng DB luôn duy trì an toàn `< 250 MB`.
 
 ---
 
@@ -93,10 +93,13 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
 | Tên Secret | Bắt buộc | Giá trị / Nguồn lấy |
 | :--- | :--- | :--- |
 | `TOMTOM_API_KEY` | Có | API key từ TomTom Developer Portal |
+| `OPENWEATHER_API_KEY` | Khuyên dùng | API key từ OpenWeatherMap (gói 2.5 Free: 60 calls/phút, 1M calls/tháng — dùng cho Weather 63 tỉnh & ML Forecast) |
 | `DATABASE_URL` | Có | Connection string Neon/Supabase (`postgresql://...?sslmode=require`) |
 | `S3_ENDPOINT_URL` | Có | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` từ Cloudflare R2 |
 | `S3_ACCESS_KEY_ID` | Có | Access Key ID của R2 API Token |
 | `S3_SECRET_ACCESS_KEY` | Có | Secret Access Key của R2 API Token |
+
+   **Cách thêm `OPENWEATHER_API_KEY` trên GitHub Actions:** Vào **Settings → Secrets and variables → Actions → New repository secret**, nhập Name = `OPENWEATHER_API_KEY`, Secret = khóa OpenWeatherMap của bạn (tạo khóa mới nếu cần) rồi bấm **Add secret**. *(Nếu chưa cấu hình `OPENWEATHER_API_KEY`, pipeline giao thông vẫn chạy bình thường và tự bỏ qua bước thời tiết mà không báo lỗi.)*
 
    *(Các biến khác như `S3_REGION=auto`, `S3_BUCKET_BRONZE=lakehouse-bronze`, `S3_BUCKET_SILVER=lakehouse-silver`, `S3_AUTO_CREATE_BUCKET=false`, `POSTGRES_SSLMODE=require`, `RETENTION_DAYS=7` đã có giá trị mặc định trong `.github/workflows/cloud_pipeline.yml`.)*
 
@@ -109,11 +112,11 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
 
    *(Mẹo: Nếu giữ Private repo nhưng chạy mỗi 5 phút (`288 lần/ngày`), tổng thời gian có thể lên ~4,320 phút/tháng và làm hết quota giữa tháng — vì vậy bắt buộc phải chọn **Public Repo + Secrets** hoặc giảm cron về **15 phút** trên Private Repo.)*
 
-4. **Chạy thử lần đầu (`mode: full`) & Cơ chế Chống Trễ Cron (DB Watermark):**
+4. **Chạy thử lần đầu (`mode: full`) — Khởi tạo Giao thông + Thời tiết + Dự báo ML:**
    - Vào tab **Actions** trên GitHub → chọn workflow **Cloud Traffic Data Pipeline** → bấm **Run workflow**.
-   - Tại mục `mode`, chọn **`full`** (workflow dùng `requirements-cloud.txt` và gọi `scripts/run_cloud_pipeline.py --mode full`; hỗ trợ các mode `auto`, `full`, `incidents`, `flow`, `prune` cùng tùy chọn `--skip-dbt`, `--dry-run`) rồi bấm **Run workflow**.
-   - Chế độ `full` sẽ đồng bộ đủ **63 tỉnh/thành** (`3` Tier 1 + `60` Tier 2) vào `dim_city`, thu thập cả Incidents + Flow lên R2, nạp staging vào Neon Postgres, và chạy `dbt run` để khởi tạo đầy đủ các bảng Gold (kể cả `fact_incident_lifecycle`).
-   - Ở chế độ `auto`, `scripts/run_cloud_pipeline.py` dùng **DB watermark** (`pipeline_maintenance_log` + timestamp của 3 đô thị Tier 1) thay vì khớp cứng phút đồng hồ, giúp không bao giờ bỏ lỡ lượt Flow 15 phút hay lượt Prune hằng ngày dù GitHub Actions bị cron jitter. Ngoài ra, backend Web còn có `TIER1_STALE_FALLBACK_MINUTES=15` để tự lấy dữ liệu live nếu Tier 1 bị trễ quá 15 phút.
+   - Tại mục `mode`, chọn **`full`** (workflow dùng `requirements-cloud.txt` có `scikit-learn`/`joblib` và gọi `scripts/run_cloud_pipeline.py --mode full`; hỗ trợ các mode `auto`, `full`, `incidents`, `flow`, `weather`, `ml`, `prune` cùng tùy chọn `--skip-dbt`, `--dry-run`) rồi bấm **Run workflow**.
+   - Chế độ `full` sẽ đồng bộ đủ **63 tỉnh/thành** (`3` Tier 1 + `60` Tier 2) vào `dim_city`, thu thập Incidents + Flow + **Weather 63 tỉnh** lên R2/Neon, chạy `dbt run` khởi tạo đầy đủ bảng Gold (gồm `fact_incident_lifecycle`, `fact_weather_hourly`, `mart_traffic_weather_features`), và chạy `ml/train_and_forecast.py` tạo dự báo `+1h..+3h` đầu tiên trong `pred_traffic_forecast`.
+   - Ở chế độ `auto`, `scripts/run_cloud_pipeline.py` dùng **DB watermark** (`pipeline_maintenance_log` + timestamp của 3 đô thị Tier 1 + `last_weather_utc`) thay vì khớp cứng phút đồng hồ, giúp không bao giờ bỏ lỡ lượt Flow 15 phút, Weather/ML 30 phút, ML Retrain 1 lần/ngày (`>= 03:00 VN`) hay lượt Prune hằng ngày dù GitHub Actions bị cron jitter. Ngoài ra, backend Web còn có `TIER1_STALE_FALLBACK_MINUTES=15` và `WEATHER_CACHE_TTL_MINUTES=30` để tự lấy dữ liệu live khi cần.
 
 ---
 
@@ -134,6 +137,8 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
    - `MAP4D_API_KEY`: API key Map4D của bạn
    - `MAP4D_SDK_VERSION`: `2.4`
    - `TOMTOM_API_KEY`: TomTom API key (dùng cho tra cứu On-Demand 60 tỉnh Tier 2 & fallback Tier 1)
+   - `OPENWEATHER_API_KEY`: OpenWeatherMap API key (tùy chọn — dùng cho cache thời tiết On-Demand 30 phút ở chip bản đồ)
+   - `WEATHER_CACHE_TTL_MINUTES`: `30`
    - `ON_DEMAND_CACHE_TTL_MINUTES`: `10`
    - `ON_DEMAND_DAILY_LIMIT`: `300` (giới hạn số lượt gọi TomTom On-Demand/ngày lưu trong Postgres để bảo vệ hạn mức 2,500 req/ngày)
    - `TIER1_STALE_FALLBACK_MINUTES`: `15` (tự động fetch live cho `HAN`/`DAD`/`SGN` nếu snapshot DB cũ hơn 15 phút)
@@ -141,15 +146,17 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
 4. Sau khi build xong, kiểm tra:
    - `https://<space-url>/api/health` → trả về `{"status": "healthy", "service": "traffic-web-backend"}` (liveness không chạm DB, giúp Neon auto-suspend đúng hạn sau 5 phút không đốt quá 100 CU-hours/tháng).
    - `https://<space-url>/api/health/db` → trả về `{"status": "healthy", "service": "traffic-web-backend", "database": "connected"}` (kiểm tra kết nối Neon thật).
-   - `https://<space-url>/` → hiển thị bản đồ Map4D 63 tỉnh/thành + Tab Phân tích 2×2 & MTTC từ Neon Postgres.
+   - `https://<space-url>/api/weather-forecast?city_id=HAN` → trả về thời tiết hiện tại + dự báo ML `+1h..+3h`.
+   - `https://<space-url>/` → hiển thị bản đồ Map4D 63 tỉnh/thành + Weather Chip + Tab Phân tích 2×2 & MTTC + đường dự báo ML từ Neon Postgres.
 
 #### Phương án 2 (Dự phòng): Render Web Service (Free Plan)
 
 1. Đăng nhập **Render** (`render.com`), kết nối với GitHub repo của bạn.
 2. Chọn **New → Blueprint** và trỏ tới file `render.yaml` ở thư mục gốc (hoặc tạo **Web Service** chọn Runtime **Docker**, Dockerfile Path `./web/Dockerfile`, Health Check Path `/api/health`).
-3. Điền các biến môi trường bí mật được đánh dấu `sync: false` trong `render.yaml` và kiểm tra các giá trị mặc định:
-   - Secrets (`sync: false`): `DATABASE_URL`, `MAP4D_API_KEY`, `TOMTOM_API_KEY`, `CORS_ALLOW_ORIGINS`.
-   - Config mặc định: `POSTGRES_SSLMODE=require`, `MAP4D_SDK_VERSION=2.4`, `ON_DEMAND_CACHE_TTL_MINUTES=10`, `ON_DEMAND_DAILY_LIMIT=300`, `TIER1_STALE_FALLBACK_MINUTES=15`.
+3. **Thêm biến môi trường & `OPENWEATHER_API_KEY` trên Render:** Vào **Render Dashboard → Service (`urban-traffic-intelligence`) → Environment → Add Environment Variable** để điền các Secrets (`sync: false`) và kiểm tra biến cấu hình:
+   - Secrets (`sync: false`): `DATABASE_URL`, `MAP4D_API_KEY`, `TOMTOM_API_KEY`, `OPENWEATHER_API_KEY`, `CORS_ALLOW_ORIGINS`.
+   - Config mặc định: `POSTGRES_SSLMODE=require`, `MAP4D_SDK_VERSION=2.4`, `ON_DEMAND_CACHE_TTL_MINUTES=10`, `ON_DEMAND_DAILY_LIMIT=300`, `TIER1_STALE_FALLBACK_MINUTES=15`, `WEATHER_CACHE_TTL_MINUTES=30`.
+   - Lưu ý: Render Web App **không cài `scikit-learn`**, chỉ đọc kết quả đã dự báo sẵn từ Postgres để luôn vừa gọn trong 512 MB RAM miễn phí.
 4. **Chống sleep sau 15 phút (tùy chọn cho tuần bảo vệ):**
    - Tạo tài khoản miễn phí tại **UptimeRobot** (`uptimerobot.com`).
    - Thêm monitor HTTP(s) trỏ tới `https://<app-name>.onrender.com/api/health` (chỉ dùng `/api/health` không dùng `/api/health/db` để tránh đánh thức Neon liên tục!) với chu kỳ **10 phút**.

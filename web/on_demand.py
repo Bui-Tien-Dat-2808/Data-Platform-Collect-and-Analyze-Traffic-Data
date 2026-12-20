@@ -25,6 +25,8 @@ from web.database import get_db_connection, release_db_connection
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CITIES_CONFIG_PATH = PROJECT_ROOT / "config" / "cities_config.json"
 TOMTOM_INCIDENTS_URL = "https://api.tomtom.com/traffic/services/5/incidentDetails"
+OPENWEATHER_CURRENT_URL = "https://api.openweathermap.org/data/2.5/weather"
+OPENWEATHER_FORECAST_URL = "https://api.openweathermap.org/data/2.5/forecast"
 INCIDENT_FIELDS = (
     "{incidents{type,geometry{type,coordinates},properties{"
     "id,iconCategory,magnitudeOfDelay,delay,length,from,to,"
@@ -40,6 +42,8 @@ _cities_lock = threading.Lock()
 _city_locks: Dict[str, threading.Lock] = {}
 _city_locks_guard = threading.Lock()
 _last_checked_utc: Dict[str, datetime] = {}
+_weather_locks: Dict[str, threading.Lock] = {}
+_weather_last_checked_utc: Dict[str, datetime] = {}
 _memory_daily_quota: Dict[date, int] = {}
 _quota_lock = threading.Lock()
 
@@ -51,6 +55,15 @@ def get_cache_ttl_minutes() -> int:
         return max(1, int(raw))
     except ValueError:
         return 10
+
+
+def get_weather_cache_ttl_minutes() -> int:
+    """Return configured OpenWeatherMap cache TTL in minutes."""
+    raw = os.getenv("WEATHER_CACHE_TTL_MINUTES", "30").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 30
 
 
 def get_tier1_stale_minutes() -> int:
@@ -179,6 +192,13 @@ def _get_city_lock(city_id: str) -> threading.Lock:
         if city_id not in _city_locks:
             _city_locks[city_id] = threading.Lock()
         return _city_locks[city_id]
+
+
+def _get_weather_lock(city_id: str) -> threading.Lock:
+    with _city_locks_guard:
+        if city_id not in _weather_locks:
+            _weather_locks[city_id] = threading.Lock()
+        return _weather_locks[city_id]
 
 
 def _extract_point(geometry: Dict[str, Any]) -> tuple[Optional[float], Optional[float]]:
@@ -477,4 +497,213 @@ def ensure_city_fresh(city_id: str) -> Dict[str, Any]:
             }
         except Exception as err:
             logger.warning("On-demand TomTom fetch/persist failed for %s: %s", normalized_id, err)
+            return {"action": "error", "stage": "fetch_or_persist", "city_id": normalized_id}
+
+
+def _get_latest_weather_snapshot_utc(city_id: str) -> Optional[datetime]:
+    def _op(conn):
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.stg_weather_observations') IS NOT NULL;")
+            exists_row = cur.fetchone()
+            if not exists_row or not exists_row[0]:
+                return None
+            cur.execute(
+                "SELECT MAX(observed_at_utc) FROM stg_weather_observations WHERE city_id = %s;",
+                (city_id,),
+            )
+            row = cur.fetchone()
+            latest = row[0] if row else None
+            if latest is not None and latest.tzinfo is None:
+                latest = latest.replace(tzinfo=timezone.utc)
+            return latest
+
+    return _run_db_with_retry(_op)
+
+
+def _fetch_openweather(city: Dict[str, Any], api_key: str, now_utc: datetime) -> Dict[str, Any]:
+    center = city.get("center") or []
+    if len(center) < 2:
+        raise ValueError(f"City {city.get('city_id')} is missing center coordinates")
+    lat, lon = float(center[0]), float(center[1])
+
+    common_params = {
+        "lat": lat,
+        "lon": lon,
+        "units": "metric",
+        "lang": "vi",
+        "appid": api_key,
+    }
+    resp = requests.get(OPENWEATHER_CURRENT_URL, params=common_params, timeout=8)
+    resp.raise_for_status()
+    cur_data = resp.json() or {}
+
+    forecast_rain_3h = 0.0
+    forecast_temp_3h: Optional[float] = None
+    forecast_main: Optional[str] = None
+    try:
+        f_resp = requests.get(
+            OPENWEATHER_FORECAST_URL,
+            params={**common_params, "cnt": 2},
+            timeout=8,
+        )
+        f_resp.raise_for_status()
+        f_items = (f_resp.json() or {}).get("list") or []
+        if f_items:
+            first = f_items[0] or {}
+            first_main = first.get("main") or {}
+            first_weather = (first.get("weather") or [{}])[0] or {}
+            if first_main.get("temp") is not None:
+                forecast_temp_3h = float(first_main["temp"])
+            forecast_main = first_weather.get("main")
+            rain_vals = [
+                float((it.get("rain") or {}).get("3h") or (it.get("rain") or {}).get("1h") or 0.0)
+                for it in f_items
+                if isinstance(it, dict)
+            ]
+            if rain_vals:
+                forecast_rain_3h = max(rain_vals)
+    except Exception as f_err:
+        logger.debug("OpenWeather 3h forecast skipped for %s: %s", city.get("city_id"), f_err)
+
+    main_block = cur_data.get("main") or {}
+    wind_block = cur_data.get("wind") or {}
+    clouds_block = cur_data.get("clouds") or {}
+    rain_block = cur_data.get("rain") or {}
+    weather_block = (cur_data.get("weather") or [{}])[0] or {}
+
+    obs_vn = now_utc.astimezone(VN_TZ)
+    return {
+        "city_id": str(city["city_id"]).strip().upper(),
+        "city_name": str(city.get("city_name") or city["city_id"]),
+        "observed_at_utc": now_utc,
+        "observed_at_vn": obs_vn.replace(tzinfo=None),
+        "temp_c": float(main_block["temp"]) if main_block.get("temp") is not None else None,
+        "feels_like_c": float(main_block["feels_like"]) if main_block.get("feels_like") is not None else None,
+        "humidity_pct": int(main_block["humidity"]) if main_block.get("humidity") is not None else None,
+        "pressure_hpa": int(main_block["pressure"]) if main_block.get("pressure") is not None else None,
+        "wind_speed_ms": float(wind_block["speed"]) if wind_block.get("speed") is not None else None,
+        "visibility_m": int(cur_data["visibility"]) if cur_data.get("visibility") is not None else None,
+        "clouds_pct": int(clouds_block["all"]) if clouds_block.get("all") is not None else None,
+        "rain_1h_mm": float(rain_block.get("1h") or rain_block.get("3h") or 0.0),
+        "weather_main": weather_block.get("main"),
+        "weather_desc": weather_block.get("description"),
+        "weather_icon": weather_block.get("icon"),
+        "forecast_rain_3h_mm": forecast_rain_3h,
+        "forecast_temp_3h_c": forecast_temp_3h,
+        "forecast_weather_main": forecast_main,
+        "dt": obs_vn.date(),
+    }
+
+
+def _persist_weather_observation(record: Dict[str, Any]) -> int:
+    def _op(conn):
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stg_weather_observations (
+                    id BIGSERIAL PRIMARY KEY,
+                    city_id VARCHAR(16) NOT NULL,
+                    city_name VARCHAR(120) NOT NULL,
+                    observed_at_utc TIMESTAMPTZ NOT NULL,
+                    observed_at_vn TIMESTAMP NOT NULL,
+                    temp_c DOUBLE PRECISION,
+                    feels_like_c DOUBLE PRECISION,
+                    humidity_pct INT,
+                    pressure_hpa INT,
+                    wind_speed_ms DOUBLE PRECISION,
+                    visibility_m INT,
+                    clouds_pct INT,
+                    rain_1h_mm DOUBLE PRECISION DEFAULT 0.0,
+                    weather_main VARCHAR(64),
+                    weather_desc VARCHAR(160),
+                    weather_icon VARCHAR(16),
+                    forecast_rain_3h_mm DOUBLE PRECISION DEFAULT 0.0,
+                    forecast_temp_3h_c DOUBLE PRECISION,
+                    forecast_weather_main VARCHAR(64),
+                    dt DATE NOT NULL,
+                    UNIQUE (city_id, observed_at_utc)
+                );
+                CREATE INDEX IF NOT EXISTS idx_stg_weather_city_obs
+                    ON stg_weather_observations (city_id, observed_at_utc DESC);
+                """
+            )
+            cur.execute(
+                """
+                INSERT INTO stg_weather_observations (
+                    city_id, city_name, observed_at_utc, observed_at_vn,
+                    temp_c, feels_like_c, humidity_pct, pressure_hpa,
+                    wind_speed_ms, visibility_m, clouds_pct, rain_1h_mm,
+                    weather_main, weather_desc, weather_icon,
+                    forecast_rain_3h_mm, forecast_temp_3h_c, forecast_weather_main, dt
+                )
+                VALUES (
+                    %(city_id)s, %(city_name)s, %(observed_at_utc)s, %(observed_at_vn)s,
+                    %(temp_c)s, %(feels_like_c)s, %(humidity_pct)s, %(pressure_hpa)s,
+                    %(wind_speed_ms)s, %(visibility_m)s, %(clouds_pct)s, %(rain_1h_mm)s,
+                    %(weather_main)s, %(weather_desc)s, %(weather_icon)s,
+                    %(forecast_rain_3h_mm)s, %(forecast_temp_3h_c)s, %(forecast_weather_main)s, %(dt)s
+                )
+                ON CONFLICT (city_id, observed_at_utc) DO UPDATE SET
+                    temp_c = EXCLUDED.temp_c,
+                    feels_like_c = EXCLUDED.feels_like_c,
+                    humidity_pct = EXCLUDED.humidity_pct,
+                    rain_1h_mm = EXCLUDED.rain_1h_mm,
+                    weather_main = EXCLUDED.weather_main,
+                    weather_desc = EXCLUDED.weather_desc,
+                    weather_icon = EXCLUDED.weather_icon,
+                    forecast_rain_3h_mm = EXCLUDED.forecast_rain_3h_mm,
+                    forecast_temp_3h_c = EXCLUDED.forecast_temp_3h_c,
+                    forecast_weather_main = EXCLUDED.forecast_weather_main;
+                """,
+                record,
+            )
+        conn.commit()
+        return 1
+
+    return _run_db_with_retry(_op)
+
+
+def ensure_weather_fresh(city_id: str) -> Dict[str, Any]:
+    """
+    Ensure OpenWeatherMap observation for city_id is fresh within WEATHER_CACHE_TTL_MINUTES.
+    Skips 'ALL', unknown cities, or missing OPENWEATHER_API_KEY, and never raises.
+    """
+    normalized_id = str(city_id).strip().upper()
+    if normalized_id == "ALL":
+        return {"action": "skip", "reason": "all_mode", "city_id": "ALL"}
+
+    cities_map = load_cities_map()
+    city = cities_map.get(normalized_id)
+    if not city:
+        return {"action": "skip", "reason": "unknown_city", "city_id": normalized_id}
+
+    api_key = os.getenv("OPENWEATHER_API_KEY", "").strip()
+    if not api_key:
+        return {"action": "skip", "reason": "missing_api_key", "city_id": normalized_id}
+
+    ttl = timedelta(minutes=get_weather_cache_ttl_minutes())
+    lock = _get_weather_lock(normalized_id)
+
+    with lock:
+        now_utc = datetime.now(timezone.utc)
+        last_checked = _weather_last_checked_utc.get(normalized_id)
+        if last_checked is not None and (now_utc - last_checked) < ttl:
+            return {"action": "cache_hit", "source": "memory", "city_id": normalized_id}
+
+        try:
+            latest_db_utc = _get_latest_weather_snapshot_utc(normalized_id)
+            if latest_db_utc is not None and (now_utc - latest_db_utc) < ttl:
+                _weather_last_checked_utc[normalized_id] = latest_db_utc
+                return {"action": "cache_hit", "source": "db", "city_id": normalized_id}
+        except Exception as err:
+            logger.warning("Weather DB freshness check failed for %s: %s", normalized_id, err)
+            return {"action": "error", "stage": "db_check", "city_id": normalized_id}
+
+        try:
+            record = _fetch_openweather(city, api_key, now_utc)
+            _persist_weather_observation(record)
+            _weather_last_checked_utc[normalized_id] = now_utc
+            return {"action": "fetched", "city_id": normalized_id, "temp_c": record.get("temp_c")}
+        except Exception as err:
+            logger.warning("On-demand OpenWeather fetch/persist failed for %s: %s", normalized_id, err)
             return {"action": "error", "stage": "fetch_or_persist", "city_id": normalized_id}
