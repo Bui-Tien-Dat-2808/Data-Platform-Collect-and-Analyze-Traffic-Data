@@ -1,9 +1,12 @@
 from collections import Counter
+import hashlib
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import psycopg2
 
 from config.sync_cities import MAX_TOMTOM_BBOX_KM2, bbox_area_km2, load_and_validate_cities
 from spark.jobs import prune_old_snapshots
@@ -140,6 +143,57 @@ class OnDemandCacheTests(unittest.TestCase):
         mock_fetch.assert_not_called()
         mock_conn.commit.assert_called_once()
         mock_release.assert_called_once_with(mock_conn, close=False)
+
+    def test_run_db_with_retry_retries_operational_error_and_closes_conn(self):
+        stale_conn = MagicMock()
+        fresh_conn = MagicMock()
+        attempts = {"count": 0}
+
+        def flaky_op(conn):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise psycopg2.OperationalError("SSL SYSCALL error: EOF detected")
+            return 42
+
+        with patch.object(on_demand, "get_db_connection", side_effect=[stale_conn, fresh_conn]), \
+                patch.object(on_demand, "release_db_connection") as mock_release:
+            result = on_demand._run_db_with_retry(flaky_op)
+
+        self.assertEqual(result, 42)
+        self.assertEqual(attempts["count"], 2)
+        stale_conn.rollback.assert_called_once()
+        fresh_conn.rollback.assert_not_called()
+        self.assertEqual(
+            mock_release.call_args_list,
+            [
+                ((stale_conn,), {"close": True}),
+                ((fresh_conn,), {"close": False}),
+            ],
+        )
+
+    def test_normalize_records_produces_dbt_compatible_fact_id(self):
+        fetched_utc = datetime(2026, 12, 20, 4, 30, 15, 123456, tzinfo=timezone.utc)
+        city = {"city_id": "HPH", "city_name": "Hải Phòng"}
+        raw_incidents = [
+            {
+                "geometry": {"type": "Point", "coordinates": [106.6881, 20.8449]},
+                "properties": {
+                    "id": "INC-999",
+                    "iconCategory": 6,
+                    "magnitudeOfDelay": 3,
+                    "delay": 420,
+                    "length": 1500,
+                    "from": "Lạch Tray",
+                    "to": "Cầu Rào",
+                    "events": [{"description": "Slow traffic"}],
+                },
+            }
+        ]
+        records = on_demand._normalize_records(raw_incidents, city, fetched_utc)
+        self.assertEqual(len(records), 1)
+        expected_ts = fetched_utc.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+        expected_fact_id = hashlib.md5(f"HPH_INC-999_{expected_ts}".encode("utf-8")).hexdigest()
+        self.assertEqual(records[0]["fact_id"], expected_fact_id)
 
 
 class PruneSnapshotsTests(unittest.TestCase):

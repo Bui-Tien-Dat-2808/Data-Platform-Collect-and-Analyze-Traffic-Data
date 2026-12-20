@@ -1,6 +1,6 @@
 {{ config(
     materialized='incremental',
-    unique_key='fact_id',
+    unique_key=['city_id', 'incident_id', 'fetched_at_utc'],
     post_hook=[
         "CREATE INDEX IF NOT EXISTS idx_fact_incidents_city_fetched ON {{ this }} (city_id, fetched_at_utc DESC)",
         "CREATE INDEX IF NOT EXISTS idx_fact_incidents_fact_id ON {{ this }} (fact_id)"
@@ -9,7 +9,15 @@
 
 WITH source_data AS (
     SELECT
-        MD5(CONCAT(COALESCE(city_id, 'HAN'), '_', incident_id, '_', fetched_at_utc::TEXT)) AS fact_id,
+        MD5(
+            CONCAT(
+                COALESCE(city_id, 'HAN'),
+                '_',
+                incident_id,
+                '_',
+                TO_CHAR(fetched_at_utc AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"')
+            )
+        ) AS fact_id,
         COALESCE(city_id, 'HAN') AS city_id,
         COALESCE(city_name, 'Hà Nội') AS city_name,
         incident_id,

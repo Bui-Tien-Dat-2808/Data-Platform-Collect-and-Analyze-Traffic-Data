@@ -1,6 +1,7 @@
 """
 Rolling 7-day retention pruning for PostgreSQL detail staging & fact tables.
-Preserves the latest snapshot per city/point and never deletes Gold hourly aggregates.
+Preserves the latest snapshot per city/point and never deletes Gold hourly aggregates
+or SCD Type 2 lifecycle rows (`fact_incident_lifecycle`).
 """
 
 import argparse
@@ -186,6 +187,16 @@ def prune_old_snapshots(retention_days: int | None = None, dry_run: bool = False
 
         if not dry_run:
             conn.commit()
+            pruned_tables = [table for table, deleted in results.items() if deleted > 0]
+            if pruned_tables:
+                try:
+                    conn.autocommit = True
+                    with conn.cursor() as cur:
+                        for table_name in pruned_tables:
+                            cur.execute(f"VACUUM ANALYZE {table_name};")
+                    logger.info("Ran VACUUM ANALYZE on pruned tables: %s", ", ".join(pruned_tables))
+                except Exception as exc:
+                    logger.warning("VACUUM ANALYZE skipped/failed after prune: %s", exc)
         return results
     finally:
         conn.close()

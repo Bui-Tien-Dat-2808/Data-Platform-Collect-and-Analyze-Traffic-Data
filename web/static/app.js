@@ -600,7 +600,10 @@ function setupEventListeners() {
   document.getElementById('tabAnalytics')?.addEventListener('click', () => switchDashboardView('analytics'));
 
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && popupOpen) {
+    if (event.key !== 'Escape') return;
+    if (focusedId !== null) {
+      clearFocusedIncident({ resetCamera: false });
+    } else if (popupOpen) {
       closeIncidentPopups();
     }
   });
@@ -629,7 +632,11 @@ function setupEventListeners() {
     if (document.hidden) return;
     const elapsedSeconds = (Date.now() - lastDashboardRefreshAt) / 1000;
     if (elapsedSeconds >= REFRESH_INTERVAL_SECONDS) {
-      loadDashboardData(currentCity);
+      if (activeView === 'analytics') {
+        loadTrendsData(analyticsCityId);
+      } else {
+        loadDashboardData(currentCity);
+      }
       resetRefreshTimer();
     }
   });
@@ -640,9 +647,10 @@ function startAutoRefreshTimer() {
     if (document.hidden) return;
     refreshCountdown -= 1;
     if (refreshCountdown <= 0) {
-      loadDashboardData(currentCity);
       if (activeView === 'analytics') {
         loadTrendsData(analyticsCityId);
+      } else {
+        loadDashboardData(currentCity);
       }
       resetRefreshTimer();
     }
@@ -952,25 +960,29 @@ function clearMapOverlays() {
   activeMapOverlays = [];
 }
 
-function setFeatureHoverHighlight(incidentId, isHovered) {
-  if (incidentId === null || incidentId === undefined) return;
-  if (isHovered && hoveredIncidentId !== null && hoveredIncidentId !== incidentId) {
+function getFeatureKey(item) {
+  return `${item?.city_id || ''}_${item?.incident_id ?? ''}`;
+}
+
+function setFeatureHoverHighlight(featureKey, isHovered) {
+  if (featureKey === null || featureKey === undefined) return;
+  if (isHovered && hoveredIncidentId !== null && hoveredIncidentId !== featureKey) {
     setFeatureHoverHighlight(hoveredIncidentId, false);
   }
   if (isHovered) {
-    hoveredIncidentId = incidentId;
-  } else if (hoveredIncidentId === incidentId) {
+    hoveredIncidentId = featureKey;
+  } else if (hoveredIncidentId === featureKey) {
     hoveredIncidentId = null;
   }
 
-  const feature = mapFeatures.find(({ item }) => item.incident_id === incidentId)
-    || listFeatures.find(({ item }) => item.incident_id === incidentId);
+  const feature = mapFeatures.find(({ item }) => getFeatureKey(item) === featureKey)
+    || listFeatures.find(({ item }) => getFeatureKey(item) === featureKey);
   if (feature?.roadLine) {
     feature.roadLine.setStrokeWidth?.(isHovered ? 8.5 : 5);
     feature.roadLine.setStrokeOpacity?.(isHovered ? 1 : 0.96);
   }
 
-  const targetId = String(incidentId);
+  const targetId = String(featureKey);
   document.querySelectorAll('#map [data-incident-id]').forEach((el) => {
     if (el.dataset.incidentId === targetId) {
       el.classList.toggle('is-hovered', isHovered);
@@ -1014,14 +1026,14 @@ function buildFeatureEntry(item) {
     });
     roadLine.onClick = () => {
       lastOverlayClickAt = Date.now();
-      selectIncident(item.incident_id, { toggle: false });
+      selectIncident(getFeatureKey(item), { toggle: false });
     };
     roadLine.onMouseOver = () => {
       roadLine.setStrokeWidth?.(7);
       roadLine.setStrokeOpacity?.(1);
     };
     roadLine.onMouseOut = () => {
-      const listHovered = hoveredIncidentId === item.incident_id;
+      const listHovered = hoveredIncidentId === getFeatureKey(item);
       roadLine.setStrokeWidth?.(listHovered ? 8.5 : 5);
       roadLine.setStrokeOpacity?.(listHovered ? 1 : 0.96);
     };
@@ -1070,11 +1082,11 @@ function renderIncidents(incidents, mapIncidents = null) {
     if (!feature) return;
     listFeatures.push(feature);
     mapFeatures.push(feature);
-    featureByKey.set(`${item.city_id || ''}_${item.incident_id}`, feature);
+    featureByKey.set(getFeatureKey(item), feature);
   });
 
   allMapIncidents.forEach((item) => {
-    const key = `${item.city_id || ''}_${item.incident_id}`;
+    const key = getFeatureKey(item);
     if (featureByKey.has(key)) return;
     const feature = buildFeatureEntry(item);
     if (!feature) return;
@@ -1082,14 +1094,14 @@ function renderIncidents(incidents, mapIncidents = null) {
     featureByKey.set(key, feature);
   });
 
-  if (focusedId !== null && !mapFeatures.some(({ item }) => item.incident_id === focusedId)) {
+  if (focusedId !== null && !mapFeatures.some(({ item }) => getFeatureKey(item) === focusedId)) {
     focusedId = null;
   }
 
   applyFocus();
   if (focusedId !== null && popupWasOpen) {
-    const focused = mapFeatures.find(({ item }) => item.incident_id === focusedId)
-      || listFeatures.find(({ item }) => item.incident_id === focusedId);
+    const focused = mapFeatures.find(({ item }) => getFeatureKey(item) === focusedId)
+      || listFeatures.find(({ item }) => getFeatureKey(item) === focusedId);
     if (focused) openIncidentPopup(focused);
   }
   renderIncidentList();
@@ -1108,7 +1120,7 @@ function createSymbolMarker(latLngArr, kind, svgPath, item) {
   });
   marker.onClick = () => {
     lastOverlayClickAt = Date.now();
-    selectIncident(item.incident_id, { toggle: false });
+    selectIncident(getFeatureKey(item), { toggle: false });
   };
   return marker;
 }
@@ -1127,7 +1139,7 @@ function createPointDotMarker(latLngArr, color, item) {
   });
   marker.onClick = () => {
     lastOverlayClickAt = Date.now();
-    selectIncident(item.incident_id, { toggle: false });
+    selectIncident(getFeatureKey(item), { toggle: false });
   };
   return marker;
 }
@@ -1137,20 +1149,20 @@ function createMarkerIconView(className, content, item, style = '') {
   const roadFrom = cleanRoadName(item.road_from) || 'đường chưa xác định';
   const roadTo = cleanRoadName(item.road_to);
   const accessibleName = `${typeText}: ${roadFrom}${roadTo ? ` đến ${roadTo}` : ''}. Chọn để xem chi tiết.`;
-  return `<div class="${className}" data-incident-id="${escapeHtml(item.incident_id)}" role="button" tabindex="0" aria-label="${escapeHtml(accessibleName)}"${style ? ` style="${escapeHtml(style)}"` : ''}>${content}</div>`;
+  return `<div class="${className}" data-incident-id="${escapeHtml(getFeatureKey(item))}" role="button" tabindex="0" aria-label="${escapeHtml(accessibleName)}"${style ? ` style="${escapeHtml(style)}"` : ''}>${content}</div>`;
 }
 
-function selectIncident(incidentId, { toggle = false, keyboard = false } = {}) {
-  const selected = listFeatures.find(({ item }) => item.incident_id === incidentId)
-    || mapFeatures.find(({ item }) => item.incident_id === incidentId);
+function selectIncident(featureKey, { toggle = false, keyboard = false } = {}) {
+  const selected = listFeatures.find(({ item }) => getFeatureKey(item) === featureKey)
+    || mapFeatures.find(({ item }) => getFeatureKey(item) === featureKey);
   if (!selected) return;
 
-  if (toggle && focusedId === incidentId) {
+  if (toggle && focusedId === featureKey) {
     clearFocusedIncident();
     return;
   }
 
-  focusedId = incidentId;
+  focusedId = featureKey;
   closeIncidentPopups();
   applyFocus();
   renderIncidentList();
@@ -1164,7 +1176,7 @@ function selectIncident(incidentId, { toggle = false, keyboard = false } = {}) {
   moveMapCamera(center, targetZoom, true, {
     duration: 680,
     onComplete: () => {
-      if (focusedId === incidentId) {
+      if (focusedId === featureKey) {
         openIncidentPopup(selected);
       }
     }
@@ -1215,8 +1227,8 @@ function applyFocus() {
   sourceFeatures.forEach((feature) => {
     const { item, layers } = feature;
     if (!filterAllows(item)) return;
-    if (focusedId === null || item.incident_id === focusedId) {
-      if (focusedId !== null && item.incident_id === focusedId) {
+    if (focusedId === null || getFeatureKey(item) === focusedId) {
+      if (focusedId !== null && getFeatureKey(item) === focusedId) {
         focusedFeature = feature;
       }
       layers.forEach((layer) => {
@@ -1271,10 +1283,11 @@ function renderIncidentList() {
     const row = document.createElement('li');
     row.className = 'incident-row';
 
+    const featureKey = getFeatureKey(item);
     const button = document.createElement('button');
     button.className = 'incident-button';
     button.type = 'button';
-    button.setAttribute('aria-pressed', String(focusedId === item.incident_id));
+    button.setAttribute('aria-pressed', String(focusedId === featureKey));
     button.setAttribute('aria-label', `Điểm ${index + 1}: ${roadName}, ${localizedType}, trễ ${formatNumber(item.delay_minutes || 0, 0)} phút. Xem trên bản đồ.`);
 
     const main = document.createElement('span');
@@ -1301,11 +1314,11 @@ function renderIncidentList() {
     delay.className = 'incident-delay';
     delay.textContent = `+${formatNumber(item.delay_minutes || 0, 0)} phút`;
     button.append(main, delay);
-    button.addEventListener('click', () => selectIncident(item.incident_id, { toggle: true }));
-    button.addEventListener('mouseenter', () => setFeatureHoverHighlight(item.incident_id, true));
-    button.addEventListener('mouseleave', () => setFeatureHoverHighlight(item.incident_id, false));
-    button.addEventListener('focus', () => setFeatureHoverHighlight(item.incident_id, true));
-    button.addEventListener('blur', () => setFeatureHoverHighlight(item.incident_id, false));
+    button.addEventListener('click', () => selectIncident(featureKey, { toggle: true }));
+    button.addEventListener('mouseenter', () => setFeatureHoverHighlight(featureKey, true));
+    button.addEventListener('mouseleave', () => setFeatureHoverHighlight(featureKey, false));
+    button.addEventListener('focus', () => setFeatureHoverHighlight(featureKey, true));
+    button.addEventListener('blur', () => setFeatureHoverHighlight(featureKey, false));
     row.appendChild(button);
     list.appendChild(row);
   });
@@ -1452,6 +1465,7 @@ async function loadTrendsData(cityId) {
     if (result.status !== 'success' || !result.data) {
       throw new Error('Trends API returned unsuccessful status');
     }
+    renderLifecycleSummary(result.data.lifecycle || null);
     renderHourlyTrendChart(result.data.hourly || []);
     renderCityComparison(result.data.city_comparison || []);
     renderSeverityChart(result.data.severity_breakdown || []);
@@ -1459,11 +1473,38 @@ async function loadTrendsData(cityId) {
   } catch (error) {
     if (reqId !== trendsRequestSequence) return;
     console.error('Không thể tải dữ liệu xu hướng:', error);
+    renderLifecycleSummary(null);
     renderHourlyTrendChart([]);
     renderCityComparison([]);
     renderSeverityChart([]);
     renderTopRoadsChart([]);
   }
+}
+
+function renderLifecycleSummary(lifecycle) {
+  const totalEl = document.getElementById('lcTotal');
+  const clearedEl = document.getElementById('lcCleared');
+  const activeEl = document.getElementById('lcActive');
+  const mttcEl = document.getElementById('lcMttc');
+  if (!totalEl || !clearedEl || !activeEl || !mttcEl) return;
+
+  if (!lifecycle || typeof lifecycle !== 'object') {
+    totalEl.textContent = '--';
+    clearedEl.textContent = '--';
+    activeEl.textContent = '--';
+    mttcEl.textContent = '--';
+    return;
+  }
+
+  const total = Number(lifecycle.total_unique_incidents) || 0;
+  const cleared = Number(lifecycle.cleared_incidents) || 0;
+  const active = Number(lifecycle.active_incidents) || 0;
+  const mttc = Number(lifecycle.avg_clear_minutes) || 0;
+
+  totalEl.textContent = formatNumber(total, 0);
+  clearedEl.textContent = formatNumber(cleared, 0);
+  activeEl.textContent = formatNumber(active, 0);
+  mttcEl.textContent = total > 0 && mttc > 0 ? `${formatNumber(mttc, 1)} phút` : '--';
 }
 
 function renderHourlyTrendChart(hourly) {
@@ -1582,9 +1623,10 @@ function renderCityComparison(comparison) {
     return;
   }
 
-  const labels = rows.map((r) => r.city_name || r.city_id);
-  const counts = rows.map((r) => Number(r.total_incidents) || 0);
-  const bgColors = rows.map((r) => (r.city_id === analyticsCityId ? '#1e40af' : '#94a3b8'));
+  const chartRows = rows.slice(0, 12);
+  const labels = chartRows.map((r) => r.city_name || r.city_id);
+  const counts = chartRows.map((r) => Number(r.total_incidents) || 0);
+  const bgColors = chartRows.map((r) => (r.city_id === analyticsCityId ? '#1e40af' : '#94a3b8'));
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const selectAnalyticsCity = (cityId) => {
@@ -1598,7 +1640,7 @@ function renderCityComparison(comparison) {
     cityComparisonChart.data.datasets[0].backgroundColor = bgColors;
     cityComparisonChart.options.onClick = (_event, elements) => {
       if (!elements || elements.length === 0) return;
-      const clickedRow = rows[elements[0].index];
+      const clickedRow = chartRows[elements[0].index];
       if (clickedRow) selectAnalyticsCity(clickedRow.city_id);
     };
     cityComparisonChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
@@ -1622,7 +1664,7 @@ function renderCityComparison(comparison) {
         animation: prefersReducedMotion ? false : { duration: 400 },
         onClick(_event, elements) {
           if (!elements || elements.length === 0) return;
-          const clickedRow = rows[elements[0].index];
+          const clickedRow = chartRows[elements[0].index];
           if (clickedRow) selectAnalyticsCity(clickedRow.city_id);
         },
         plugins: { legend: { display: false } },
@@ -1737,11 +1779,12 @@ function renderTopRoadsChart(topRoads) {
     return;
   }
 
+  const maxLabelLen = window.innerWidth <= 560 ? 18 : 28;
   const labels = rows.map((r) => {
     const road = cleanRoadName(r.road_from) || cleanRoadName(r.road_to) || 'Tuyến đường chưa rõ';
     const prefix = analyticsCityId === 'ALL' && r.city_name ? `${r.city_name}: ` : '';
     const full = `${prefix}${road}`;
-    return full.length > 34 ? `${full.slice(0, 33)}…` : full;
+    return full.length > maxLabelLen ? `${full.slice(0, maxLabelLen)}…` : full;
   });
   const delays = rows.map((r) => Number(r.delay_minutes) || 0);
   const colors = rows.map((r) => safeColor(r.color_hex));

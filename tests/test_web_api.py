@@ -282,16 +282,25 @@ class WebApiTests(unittest.TestCase):
         sample_top_roads = [
             {"road_from": "Nguyễn Trãi", "road_to": "Ngã Tư Sở", "delay_minutes": 18.5, "length_km": 2.4}
         ]
+        sample_lifecycle = {
+            "total_unique_incidents": 180,
+            "active_incidents": 60,
+            "cleared_incidents": 120,
+            "avg_clear_minutes": 24.5,
+            "max_duration_minutes": 95.0,
+        }
         with patch.object(server, "get_city_hourly_trends", return_value=sample_hourly) as mock_hourly, \
                 patch.object(server, "get_multi_city_comparison", return_value=sample_comparison) as mock_cmp, \
                 patch.object(server, "get_severity_breakdown", return_value=sample_severity) as mock_sev, \
-                patch.object(server, "get_top_congested_roads", return_value=sample_top_roads) as mock_roads:
+                patch.object(server, "get_top_congested_roads", return_value=sample_top_roads) as mock_roads, \
+                patch.object(server, "get_incident_lifecycle_summary", return_value=sample_lifecycle) as mock_lifecycle:
             response = self.client.get("/api/trends?city_id=han&hours=24")
 
         mock_hourly.assert_called_once_with("HAN", hours=24)
         mock_cmp.assert_called_once_with()
         mock_sev.assert_called_once_with("HAN")
         mock_roads.assert_called_once_with("HAN", limit=5)
+        mock_lifecycle.assert_called_once_with("HAN")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
@@ -304,6 +313,7 @@ class WebApiTests(unittest.TestCase):
                     "city_comparison": sample_comparison,
                     "severity_breakdown": sample_severity,
                     "top_roads": sample_top_roads,
+                    "lifecycle": sample_lifecycle,
                 },
             },
         )
@@ -322,6 +332,7 @@ class WebApiTests(unittest.TestCase):
         sample_cmp = [{"city_id": "SGN", "city_name": "TP. Hồ Chí Minh", "total_incidents": 335}]
         sample_sev = [{"severity": "severe", "count": 200}]
         sample_roads = [{"road_from": "Vành đai 3", "delay_minutes": 25.0}]
+        sample_lifecycle = {"total_unique_incidents": 500, "active_incidents": 220, "cleared_incidents": 280, "avg_clear_minutes": 21.0}
 
         with patch.object(server, "ensure_city_fresh") as mock_fresh, \
                 patch.object(server, "get_live_city_kpi", return_value=sample_kpi) as mock_kpi, \
@@ -340,22 +351,27 @@ class WebApiTests(unittest.TestCase):
         with patch.object(server, "get_city_hourly_trends", return_value=sample_hourly) as mock_hourly, \
                 patch.object(server, "get_multi_city_comparison", return_value=sample_cmp), \
                 patch.object(server, "get_severity_breakdown", return_value=sample_sev) as mock_sev, \
-                patch.object(server, "get_top_congested_roads", return_value=sample_roads) as mock_roads:
+                patch.object(server, "get_top_congested_roads", return_value=sample_roads) as mock_roads, \
+                patch.object(server, "get_incident_lifecycle_summary", return_value=sample_lifecycle) as mock_lifecycle:
             trends_resp = self.client.get("/api/trends?city_id=ALL&hours=24")
 
         mock_hourly.assert_called_once_with("ALL", hours=24)
         mock_sev.assert_called_once_with("ALL")
         mock_roads.assert_called_once_with("ALL", limit=5)
+        mock_lifecycle.assert_called_once_with("ALL")
         self.assertEqual(trends_resp.status_code, 200)
         self.assertEqual(trends_resp.json()["city_id"], "ALL")
         self.assertEqual(trends_resp.json()["data"]["severity_breakdown"], sample_sev)
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
+        self.assertEqual(trends_resp.json()["data"]["lifecycle"], sample_lifecycle)
 
-    def test_index_html_streamlined_ui_and_v86_assets(self):
+    def test_index_html_streamlined_ui_and_v87_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.6", html)
+        self.assertIn("/static/app.js?v=8.7", html)
+        self.assertIn("lifecycleSummaryBar", html)
+        self.assertIn("lcMttc", html)
         self.assertIn("severityChart", html)
         self.assertIn("topRoadsChart", html)
         self.assertIn("btnAnalyticsAll", html)

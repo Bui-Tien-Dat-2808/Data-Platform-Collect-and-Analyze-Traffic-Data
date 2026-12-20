@@ -32,10 +32,17 @@
 
     * { box-sizing: border-box; }
 
+    html {
+      max-width: 100%;
+      overflow-x: clip;
+    }
+
     body {
-      min-width: 320px;
+      min-width: 0;
+      max-width: 100%;
       min-height: 100vh;
       margin: 0;
+      overflow-x: clip;
       background: var(--page);
       color: var(--ink);
       font-size: 16px;
@@ -347,7 +354,7 @@
     .legend-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; }
     .legend-gradient { width: 34px; height: 6px; flex: 0 0 auto; border-radius: 99px; background: linear-gradient(90deg, #10ac84, #f97316, #ea2027, #880000); }
 
-    .sidebar { display: grid; min-height: 640px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, .95fr) minmax(0, 1.05fr); gap: 16px; }
+    .sidebar { display: grid; min-width: 0; min-height: 640px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, .95fr) minmax(0, 1.05fr); gap: 16px; }
     .chart-stack { display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(190px, 1fr) auto; gap: 12px; }
     .chart-panel, .map-legend-panel, .incident-panel { display: flex; min-height: 0; flex-direction: column; }
     .chart-body { display: flex; min-height: 0; flex: 1; align-items: center; justify-content: center; padding: 10px; }
@@ -545,9 +552,21 @@
     @media (max-width: 1100px) {
       .map-hotspot[hidden], .kpi-grid[hidden] { display: none !important; }
 
-    .content-grid { grid-template-columns: minmax(0, 1.65fr) minmax(290px, .85fr); }
+      .content-grid { grid-template-columns: minmax(0, 1.65fr) minmax(290px, .85fr); }
       .sidebar { grid-template-rows: minmax(340px, .95fr) minmax(320px, 1.05fr); }
       .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 1080px) {
+      body { height: auto; min-height: 100vh; overflow-x: clip; overflow-y: auto; }
+      .topbar { height: auto; min-height: 58px; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 10px clamp(16px, 3vw, 28px); }
+      .topbar-controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+      .dashboard { height: auto; overflow: visible; }
+      .analytics-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+      .analytics-card { min-height: 300px; }
+      .comparison-split { grid-template-columns: minmax(0, 1fr); }
+      .comparison-chart-wrap { min-height: 210px; height: 220px; }
+      .comparison-list { max-height: 190px; }
     }
 
     @media (max-width: 820px) {
@@ -555,39 +574,54 @@
       .topbar-controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
       .map-hotspot[hidden], .kpi-grid[hidden] { display: none !important; }
 
-    .content-grid { grid-template-columns: minmax(0, 1fr); }
-      .map-panel { min-height: 560px; }
-      #map { min-height: 490px; }
-      .sidebar { min-height: 700px; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); grid-template-rows: minmax(400px, auto); }
+      .content-grid { grid-template-columns: minmax(0, 1fr); }
+      .map-panel { min-height: 520px; }
+      #map { min-height: 450px; }
+      .sidebar { min-height: 0; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); grid-template-rows: minmax(400px, auto); }
+    }
+
+    @media (max-width: 720px) {
+      .sidebar { min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(390px, auto); gap: 12px; }
+    }
+
+    @media (max-width: 600px) {
+      .topbar-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+      .select-wrap, .city-select { width: 100%; min-width: 0; }
+      .view-tabs { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .view-tab { min-width: 0; text-align: center; padding: 0 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+      .lifecycle-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     }
 
     @media (max-width: 560px) {
       .topbar { padding: 12px 14px; }
       .brand-copy h1 { font-size: 14px; }
-      .brand-copy p { max-width: 280px; font-size: 11px; }
-      .topbar-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-      .select-wrap, .city-select { width: 100%; min-width: 0; }
-      .view-tabs { width: 100%; justify-content: space-between; }
-      .view-tab { flex: 1; text-align: center; padding: 0 10px; font-size: 12px; }
-      .dashboard { padding: 14px 12px 24px; }
+      .brand-copy p { max-width: 100%; font-size: 11px; }
+      .dashboard { padding: 12px 12px 24px; }
       .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-      .kpi-card { min-height: 76px; padding: 10px; border-radius: 12px; }
+      .kpi-card { min-height: 74px; padding: 10px; border-radius: 12px; }
       .kpi-label { font-size: 10.5px; }
       .kpi-value { font-size: 18px; }
       .kpi-unit { margin-left: 3px; font-size: 10.5px; }
       .kpi-icon { display: none; }
-      .map-panel { min-height: 540px; }
+      .map-panel { min-height: 460px; }
       .panel-heading { align-items: flex-start; flex-direction: column; padding: 12px 14px; }
       .map-heading-copy { width: 100%; align-items: flex-start; flex-direction: column; gap: 8px; }
       .map-heading-title { flex-wrap: wrap; }
-      .map-hotspot { max-width: 100%; padding-left: 0; border-left: 0; }
+      .map-hotspot { flex: 0 0 auto; width: 100%; max-width: 100%; padding-left: 0; border-left: 0; }
       .map-actions { width: 100%; justify-content: flex-end; }
       .map-actions .button { min-height: 42px; }
-      #map { min-height: 460px; }
+      #map { min-height: 400px; }
       .map-floating-action { top: 8px; right: 8px; min-height: 38px; padding: 0 10px; font-size: 12px; }
-      .sidebar { min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(390px, auto); gap: 12px; }
       .chart-stack { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; gap: 10px; }
       .incident-panel { min-height: 390px; }
+    }
+
+    @media (max-width: 480px) {
+      .kpi-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+      .kpi-card { min-height: 58px; padding: 10px 14px; }
+      .kpi-icon { display: grid; width: 34px; height: 34px; }
+      .lifecycle-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+      .lifecycle-stat { padding: 8px 10px; flex-direction: column; align-items: flex-start; gap: 2px; }
     }
 
     @media (min-width: 1024px) and (min-height: 680px) {
@@ -690,15 +724,60 @@
       .legend-panel-body { gap: 5px; padding: 8px 10px; font-size: 10.5px; }
     }
 
+    .analytics-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+      min-width: 0;
+      flex: 1;
+    }
+    .lifecycle-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      min-width: 0;
+    }
+    .lifecycle-stat {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+      padding: 8px 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+    .lifecycle-label {
+      font-size: 11.5px;
+      font-weight: 650;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .lifecycle-value {
+      font-size: 15px;
+      font-weight: 750;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .lifecycle-stat.is-cleared .lifecycle-value { color: var(--success); }
+    .lifecycle-stat.is-active .lifecycle-value { color: var(--warning); }
+    .lifecycle-stat.is-mttc .lifecycle-value { color: var(--brand); }
     .analytics-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      grid-template-rows: repeat(2, minmax(250px, 1fr));
+      grid-template-rows: repeat(2, minmax(220px, 1fr));
       gap: 12px;
       min-height: 0;
+      min-width: 0;
       flex: 1;
     }
-    .analytics-grid[hidden], .content-grid[hidden] { display: none !important; }
+    .analytics-shell[hidden], .analytics-grid[hidden], .content-grid[hidden] { display: none !important; }
     .analytics-card { display: flex; min-height: 0; flex-direction: column; }
     .analytics-card .panel-heading { min-height: 52px; padding: 8px 14px; }
     .analytics-body { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 8px; padding: 10px 14px 12px; }
@@ -739,17 +818,6 @@
     @media (min-width: 1024px) and (min-height: 680px) and (pointer: coarse) {
       .filter-chip { min-height: 44px; }
       .incident-button { min-height: 52px; }
-    }
-
-    @media (max-width: 1080px) {
-      body { height: auto; min-height: 100vh; overflow: auto; }
-      .topbar { height: auto; min-height: 58px; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 10px clamp(16px, 3vw, 28px); }
-      .topbar-controls { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
-      .dashboard { height: auto; overflow: visible; }
-      .analytics-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
-      .analytics-card { min-height: 300px; }
-      .comparison-split { grid-template-columns: minmax(0, 1fr); }
-      .comparison-list { max-height: 190px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -916,7 +984,27 @@
       </aside>
     </div>
 
-    <section id="analyticsView" class="analytics-grid" hidden aria-label="Xu hướng 24 giờ và so sánh đa đô thị">
+    <section id="analyticsView" class="analytics-shell" hidden aria-label="Xu hướng 24 giờ và so sánh đa đô thị">
+      <section id="lifecycleSummaryBar" class="lifecycle-strip" aria-label="Tổng quan vòng đời sự cố 24 giờ">
+        <div class="lifecycle-stat">
+          <span class="lifecycle-label">Sự cố ghi nhận</span>
+          <strong id="lcTotal" class="lifecycle-value">--</strong>
+        </div>
+        <div class="lifecycle-stat is-cleared">
+          <span class="lifecycle-label">Đã giải tỏa</span>
+          <strong id="lcCleared" class="lifecycle-value">--</strong>
+        </div>
+        <div class="lifecycle-stat is-active">
+          <span class="lifecycle-label">Đang diễn ra</span>
+          <strong id="lcActive" class="lifecycle-value">--</strong>
+        </div>
+        <div class="lifecycle-stat is-mttc">
+          <span class="lifecycle-label">Giải tỏa TB (MTTC)</span>
+          <strong id="lcMttc" class="lifecycle-value">--</strong>
+        </div>
+      </section>
+
+      <div class="analytics-grid">
       <section class="panel analytics-card" aria-labelledby="hourlyTrendHeading">
         <div class="panel-heading">
           <div>
@@ -989,10 +1077,11 @@
           </div>
         </div>
       </section>
+      </div>
     </section>
   </main>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-  <script type="module" src="/static/app.js?v=8.6"></script>
+  <script type="module" src="/static/app.js?v=8.7"></script>
 </body>
 </html>
