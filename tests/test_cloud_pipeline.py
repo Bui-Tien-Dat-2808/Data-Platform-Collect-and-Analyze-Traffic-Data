@@ -316,6 +316,7 @@ class CloudOrchestratorTests(unittest.TestCase):
         self.assertFalse(plan_day_skip["flow"])
 
     def test_build_dbt_run_command_scopes_by_executed_branches(self):
+        self.assertIn("fact_incident_lifecycle", run_cloud_pipeline.INCIDENT_DBT_MODELS)
         inc_cmd = run_cloud_pipeline._build_dbt_run_command(
             "auto", {"incidents": True, "flow": False, "prune": False}
         )
@@ -323,6 +324,7 @@ class CloudOrchestratorTests(unittest.TestCase):
             inc_cmd,
             ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.INCIDENT_DBT_MODELS],
         )
+        self.assertIn("fact_incident_lifecycle", inc_cmd)
 
         flow_cmd = run_cloud_pipeline._build_dbt_run_command(
             "flow", {"incidents": False, "flow": True, "prune": False}
@@ -336,6 +338,37 @@ class CloudOrchestratorTests(unittest.TestCase):
             "full", {"incidents": True, "flow": True, "prune": False}
         )
         self.assertEqual(full_cmd, ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt"])
+
+    def test_get_db_watermarks_filters_incidents_by_tier1_cities(self):
+        last_inc = datetime(2026, 12, 20, 4, 0, tzinfo=timezone.utc)
+        last_flow = datetime(2026, 12, 20, 11, 0)
+        prune_date = date(2026, 12, 20)
+
+        mock_cur = MagicMock()
+        mock_cur.fetchone.side_effect = [
+            ("stg_traffic_incidents",),
+            (last_inc,),
+            ("stg_traffic_flow",),
+            (last_flow,),
+            ("pipeline_maintenance_log",),
+            (prune_date,),
+        ]
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        with patch.object(run_cloud_pipeline, "connect_postgres", return_value=mock_conn):
+            watermarks = run_cloud_pipeline._get_db_watermarks()
+
+        self.assertEqual(watermarks["last_incident_utc"], last_inc)
+        self.assertEqual(watermarks["last_prune_date_vn"], prune_date)
+        self.assertTrue(watermarks["has_flow_table"])
+        tier1_query_calls = [
+            call for call in mock_cur.execute.call_args_list
+            if "stg_traffic_incidents" in str(call.args[0]) and "WHERE city_id = ANY(%s)" in str(call.args[0])
+        ]
+        self.assertEqual(len(tier1_query_calls), 1)
+        self.assertEqual(set(tier1_query_calls[0].args[1][0]), {"HAN", "DAD", "SGN"})
+        mock_conn.close.assert_called_once()
 
 
 class EmptySilverLoaderTests(unittest.TestCase):

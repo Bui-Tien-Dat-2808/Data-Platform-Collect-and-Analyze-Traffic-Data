@@ -4,6 +4,7 @@ Keeps TomTom API quota low by polling Tier 1 cities on schedule while fetching
 Tier 2 provinces only when requested by users (and caching results in PostgreSQL).
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -14,8 +15,9 @@ import threading
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-import requests
+import psycopg2
 from psycopg2.extras import execute_values
+import requests
 
 from config.constants import INCIDENT_TYPE_MAP
 from web.database import get_db_connection, release_db_connection
@@ -262,7 +264,8 @@ def _normalize_records(
         geom_coords_str = json.dumps(geom_coords) if geom_coords else None
         geom_type = geometry.get("type") or "Point"
 
-        fact_key_raw = f"{city_id}_{incident_id}_{fetched_utc.isoformat()}"
+        fact_ts_str = fetched_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+        fact_key_raw = f"{city_id}_{incident_id}_{fact_ts_str}"
         fact_id = hashlib.md5(fact_key_raw.encode("utf-8")).hexdigest()
 
         records.append({
@@ -294,11 +297,40 @@ def _normalize_records(
     return records
 
 
+def _run_db_with_retry(db_fn):
+    """Execute a DB operation with pooled cleanup and 1x retry on transient disconnects."""
+    for attempt in range(2):
+        conn = None
+        had_error = False
+        try:
+            conn = get_db_connection()
+            return db_fn(conn)
+        except (psycopg2.OperationalError, psycopg2.InterfaceError) as exc:
+            had_error = True
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            if attempt == 0:
+                logger.warning("Transient DB error in on-demand worker, retrying once: %s", exc)
+                continue
+            raise
+        except Exception:
+            had_error = True
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            raise
+        finally:
+            if conn is not None:
+                release_db_connection(conn, close=had_error)
+
+
 def _get_latest_db_snapshot_utc(city_id: str) -> Optional[datetime]:
-    conn = None
-    had_error = False
-    try:
-        conn = get_db_connection()
+    def _op(conn):
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT MAX(fetched_at_utc) FROM fact_traffic_incidents WHERE city_id = %s;",
@@ -309,21 +341,15 @@ def _get_latest_db_snapshot_utc(city_id: str) -> Optional[datetime]:
             if latest is not None and latest.tzinfo is None:
                 latest = latest.replace(tzinfo=timezone.utc)
             return latest
-    except Exception:
-        had_error = True
-        raise
-    finally:
-        if conn is not None:
-            release_db_connection(conn, close=had_error)
+
+    return _run_db_with_retry(_op)
 
 
 def _persist_snapshot(records: List[Dict[str, Any]]) -> int:
     if not records:
         return 0
-    conn = None
-    had_error = False
-    try:
-        conn = get_db_connection()
+
+    def _op(conn):
         with conn.cursor() as cur:
             stg_cols = [
                 "city_id", "city_name", "incident_id", "incident_type", "type_label",
@@ -370,17 +396,8 @@ def _persist_snapshot(records: List[Dict[str, Any]]) -> int:
                 )
         conn.commit()
         return len(new_fact_values)
-    except Exception:
-        had_error = True
-        if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-        raise
-    finally:
-        if conn is not None:
-            release_db_connection(conn, close=had_error)
+
+    return _run_db_with_retry(_op)
 
 
 def ensure_city_fresh(city_id: str) -> Dict[str, Any]:
@@ -395,11 +412,15 @@ def ensure_city_fresh(city_id: str) -> Dict[str, Any]:
     cities_map = load_cities_map()
 
     if normalized_id == "ALL":
-        results = [
-            ensure_city_fresh(entry["city_id"])
+        tier1_ids = [
+            entry["city_id"]
             for entry in cities_map.values()
             if int(entry.get("tier", 1)) == 1
         ]
+        if not tier1_ids:
+            return {"action": "checked_all", "city_id": "ALL", "results": []}
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            results = list(executor.map(ensure_city_fresh, tier1_ids))
         return {"action": "checked_all", "city_id": "ALL", "results": results}
 
     city = cities_map.get(normalized_id)

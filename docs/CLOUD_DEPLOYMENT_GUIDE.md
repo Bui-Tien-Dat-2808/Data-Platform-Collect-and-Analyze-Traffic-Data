@@ -38,7 +38,7 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
 
 | Dịch vụ | Địa chỉ Local | Mục đích |
 | :--- | :--- | :--- |
-| **Traffic GIS Dashboard (FastAPI + Map4D)** | `http://localhost:8000` | Xem bản đồ kẹt xe, KPI, biểu đồ phân bố & kiểm tra `/api/health` |
+| **Traffic GIS Dashboard (FastAPI + Map4D)** | `http://localhost:8000` | Xem bản đồ kẹt xe 63 tỉnh/thành, kiểm tra `/api/health` (liveness) & `/api/health/db` (readiness) |
 | **Apache Airflow Web UI** | `http://localhost:8080` | Giám sát DAG `traffic_data_platform_pipeline` |
 | **RustFS Web Console** | `http://localhost:9001` | Xem bucket `lakehouse-bronze` (JSON) và `lakehouse-silver` (Parquet) |
 | **RustFS S3 API & Healthcheck** | `http://localhost:9000` (`/health/ready`) | Endpoint S3 cho `boto3` (`http://rustfs:9000` bên trong Docker) |
@@ -75,10 +75,10 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
    ```text
    postgresql://<user>:<password>@<host>/<dbname>?sslmode=require
    ```
-4. **Hiểu cơ chế Retention 7 ngày (`RETENTION_DAYS=7`):**
-   - Dữ liệu chi tiết (`stg_traffic_incidents`, `fact_traffic_incidents`) tăng nhanh (~69 MB cho ~62,000 dòng), nếu lưu vô hạn sẽ chạm ngưỡng 500 MB Free trong vài tuần.
-   - Script `spark/jobs/prune_old_snapshots.py` (được tích hợp sẵn trong pipeline Cloud) sẽ tự động xóa bản ghi chi tiết cũ hơn `RETENTION_DAYS=7` ngày (luôn giữ lại snapshot mới nhất của mỗi thành phố/điểm đo).
-   - Các bảng tổng hợp Gold theo giờ (`agg_hourly_incident_summary`, `fact_hourly_traffic_summary`) **không bị xóa**, giúp giữ nguyên dữ liệu lịch sử để vẽ biểu đồ bảo vệ đồ án mà tổng dung lượng DB luôn duy trì an toàn `< 250 MB`.
+4. **Hiểu cơ chế Retention 7 ngày (`RETENTION_DAYS=7`) & Bảng Lifecycle Vĩnh viễn:**
+   - Dữ liệu snapshot chi tiết (`stg_traffic_incidents`, `fact_traffic_incidents`, `stg_traffic_flow`, `fact_traffic_flow_15min`) tăng nhanh (~69 MB cho ~62,000 dòng), nếu lưu vô hạn sẽ chạm ngưỡng 500 MB Free trong vài tuần.
+   - Script `spark/jobs/prune_old_snapshots.py` (kết hợp `VACUUM ANALYZE`) sẽ tự động xóa bản ghi chi tiết cũ hơn `RETENTION_DAYS=7` ngày (luôn giữ lại snapshot mới nhất của mỗi tỉnh/điểm đo).
+   - Các bảng tổng hợp Gold vĩnh viễn gồm `fact_incident_lifecycle` (mô hình SCD Type 2 theo dõi `first_seen_utc`, `last_seen_utc`, `duration_minutes`, chỉ số **MTTC** giúp cắt giảm >80% dung lượng), `agg_hourly_incident_summary` và `fact_hourly_traffic_summary` **không bao giờ bị xóa**, giúp giữ nguyên dữ liệu lịch sử dài hạn mà tổng dung lượng DB luôn duy trì an toàn `< 250 MB`.
 
 ---
 
@@ -109,10 +109,11 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
 
    *(Mẹo: Nếu giữ Private repo nhưng chạy mỗi 5 phút (`288 lần/ngày`), tổng thời gian có thể lên ~4,320 phút/tháng và làm hết quota giữa tháng — vì vậy bắt buộc phải chọn **Public Repo + Secrets** hoặc giảm cron về **15 phút** trên Private Repo.)*
 
-4. **Chạy thử lần đầu (`mode: full`):**
+4. **Chạy thử lần đầu (`mode: full`) & Cơ chế Chống Trễ Cron (DB Watermark):**
    - Vào tab **Actions** trên GitHub → chọn workflow **Cloud Traffic Data Pipeline** → bấm **Run workflow**.
    - Tại mục `mode`, chọn **`full`** (workflow dùng `requirements-cloud.txt` và gọi `scripts/run_cloud_pipeline.py --mode full`; hỗ trợ các mode `auto`, `full`, `incidents`, `flow`, `prune` cùng tùy chọn `--skip-dbt`, `--dry-run`) rồi bấm **Run workflow**.
-   - Chế độ `full` sẽ đồng bộ bảng `dim_city`, thu thập cả Incidents + Flow lên R2, nạp staging vào Neon Postgres, và chạy `dbt run` để khởi tạo đầy đủ các bảng Gold.
+   - Chế độ `full` sẽ đồng bộ đủ **63 tỉnh/thành** (`3` Tier 1 + `60` Tier 2) vào `dim_city`, thu thập cả Incidents + Flow lên R2, nạp staging vào Neon Postgres, và chạy `dbt run` để khởi tạo đầy đủ các bảng Gold (kể cả `fact_incident_lifecycle`).
+   - Ở chế độ `auto`, `scripts/run_cloud_pipeline.py` dùng **DB watermark** (`pipeline_maintenance_log` + timestamp của 3 đô thị Tier 1) thay vì khớp cứng phút đồng hồ, giúp không bao giờ bỏ lỡ lượt Flow 15 phút hay lượt Prune hằng ngày dù GitHub Actions bị cron jitter. Ngoài ra, backend Web còn có `TIER1_STALE_FALLBACK_MINUTES=15` để tự lấy dữ liệu live nếu Tier 1 bị trễ quá 15 phút.
 
 ---
 
@@ -127,25 +128,31 @@ Sau khi các container ở trạng thái `healthy` / `running`, bạn truy cập
 2. Chuẩn bị file chạy trên Space:
    - Sử dụng `README.md` mẫu tại `deploy/huggingface/README.md` (chứa YAML frontmatter `title: Urban Traffic Intelligence`, `sdk: docker`, `app_port: 8000`, `pinned: false`) đặt ở root của Space repository.
    - Đẩy mã nguồn gồm `web/`, `config/` và `web/Dockerfile` (đã cấu hình bind `${PORT:-8000}`, đổi tên hoặc trỏ Dockerfile về root `Dockerfile` nếu push trực tiếp lên repo HF Space).
-3. Vào tab **Settings → Variables and secrets** trên Space, thêm các **Secrets** sau:
+3. Vào tab **Settings → Variables and secrets** trên Space, thêm các **Secrets / Variables** sau:
    - `DATABASE_URL`: chuỗi kết nối Neon/Supabase (`postgresql://...?sslmode=require`)
    - `POSTGRES_SSLMODE`: `require`
    - `MAP4D_API_KEY`: API key Map4D của bạn
    - `MAP4D_SDK_VERSION`: `2.4`
-   - `TOMTOM_API_KEY`: TomTom API key (dùng cho tính năng tra cứu on-demand)
+   - `TOMTOM_API_KEY`: TomTom API key (dùng cho tra cứu On-Demand 60 tỉnh Tier 2 & fallback Tier 1)
+   - `ON_DEMAND_CACHE_TTL_MINUTES`: `10`
+   - `ON_DEMAND_DAILY_LIMIT`: `300` (giới hạn số lượt gọi TomTom On-Demand/ngày lưu trong Postgres để bảo vệ hạn mức 2,500 req/ngày)
+   - `TIER1_STALE_FALLBACK_MINUTES`: `15` (tự động fetch live cho `HAN`/`DAD`/`SGN` nếu snapshot DB cũ hơn 15 phút)
    - `CORS_ALLOW_ORIGINS`: URL của Space (ví dụ `https://<username>-urban-traffic-intelligence.hf.space`), hoặc để trống nếu chỉ dùng same-origin.
 4. Sau khi build xong, kiểm tra:
-   - `https://<space-url>/api/health` → trả về `{"status": "healthy", "database": "connected"}`.
-   - `https://<space-url>/` → hiển thị bản đồ Map4D với dữ liệu từ Neon Postgres.
+   - `https://<space-url>/api/health` → trả về `{"status": "healthy", "service": "traffic-web-backend"}` (liveness không chạm DB, giúp Neon auto-suspend đúng hạn sau 5 phút không đốt quá 100 CU-hours/tháng).
+   - `https://<space-url>/api/health/db` → trả về `{"status": "healthy", "service": "traffic-web-backend", "database": "connected"}` (kiểm tra kết nối Neon thật).
+   - `https://<space-url>/` → hiển thị bản đồ Map4D 63 tỉnh/thành + Tab Phân tích 2×2 & MTTC từ Neon Postgres.
 
 #### Phương án 2 (Dự phòng): Render Web Service (Free Plan)
 
 1. Đăng nhập **Render** (`render.com`), kết nối với GitHub repo của bạn.
 2. Chọn **New → Blueprint** và trỏ tới file `render.yaml` ở thư mục gốc (hoặc tạo **Web Service** chọn Runtime **Docker**, Dockerfile Path `./web/Dockerfile`, Health Check Path `/api/health`).
-3. Điền các biến môi trường bí mật được đánh dấu `sync: false` trong `render.yaml` (`DATABASE_URL`, `POSTGRES_SSLMODE=require`, `MAP4D_API_KEY`, `MAP4D_SDK_VERSION`, `TOMTOM_API_KEY`, `CORS_ALLOW_ORIGINS`, `ON_DEMAND_CACHE_TTL_MINUTES=10`).
+3. Điền các biến môi trường bí mật được đánh dấu `sync: false` trong `render.yaml` và kiểm tra các giá trị mặc định:
+   - Secrets (`sync: false`): `DATABASE_URL`, `MAP4D_API_KEY`, `TOMTOM_API_KEY`, `CORS_ALLOW_ORIGINS`.
+   - Config mặc định: `POSTGRES_SSLMODE=require`, `MAP4D_SDK_VERSION=2.4`, `ON_DEMAND_CACHE_TTL_MINUTES=10`, `ON_DEMAND_DAILY_LIMIT=300`, `TIER1_STALE_FALLBACK_MINUTES=15`.
 4. **Chống sleep sau 15 phút (tùy chọn cho tuần bảo vệ):**
    - Tạo tài khoản miễn phí tại **UptimeRobot** (`uptimerobot.com`).
-   - Thêm monitor HTTP(s) trỏ tới `https://<app-name>.onrender.com/api/health` với chu kỳ **10 phút**.
+   - Thêm monitor HTTP(s) trỏ tới `https://<app-name>.onrender.com/api/health` (chỉ dùng `/api/health` không dùng `/api/health/db` để tránh đánh thức Neon liên tục!) với chu kỳ **10 phút**.
 
 ---
 
@@ -169,7 +176,7 @@ Vì `MAP4D_API_KEY` được trình duyệt tải qua `/api/map-config` để re
 - [ ] Cloudflare R2 đã có 2 bucket `lakehouse-bronze`, `lakehouse-silver` và Lifecycle Rule 90 ngày.
 - [ ] GitHub Actions chạy `Run workflow (mode: full)` thành công xanh toàn bộ bước (collect → R2 → Postgres → dbt).
 - [ ] Dung lượng Neon/Supabase Postgres duy trì ổn định `< 250 MB` nhờ `RETENTION_DAYS=7`.
-- [ ] Web Dashboard trên Hugging Face Spaces (hoặc Render) trả `/api/health` HTTP `200` và render bản đồ Map4D chuẩn chủ quyền Việt Nam.
+- [ ] Web Dashboard trên Hugging Face Spaces (hoặc Render) trả `/api/health` HTTP `200` (liveness) & `/api/health/db` HTTP `200` (`connected`), và render bản đồ Map4D 63 tỉnh/thành chuẩn chủ quyền Việt Nam.
 
 ### Xử lý Sự cố Thường gặp (Troubleshooting)
 

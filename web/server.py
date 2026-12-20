@@ -24,6 +24,7 @@ from web.database import (
     get_multi_city_comparison,
     get_severity_breakdown,
     get_top_congested_roads,
+    get_incident_lifecycle_summary,
 )
 from web.on_demand import ensure_city_fresh
 
@@ -227,6 +228,7 @@ def api_get_trends(
         city_comparison = get_multi_city_comparison()
         severity_breakdown = get_severity_breakdown(city_id)
         top_roads = get_top_congested_roads(city_id, limit=5)
+        lifecycle = get_incident_lifecycle_summary(city_id)
         return {
             "status": "success",
             "city_id": city_id,
@@ -236,6 +238,7 @@ def api_get_trends(
                 "city_comparison": city_comparison,
                 "severity_breakdown": severity_breakdown,
                 "top_roads": top_roads,
+                "lifecycle": lifecycle,
             },
         }
     except Exception:

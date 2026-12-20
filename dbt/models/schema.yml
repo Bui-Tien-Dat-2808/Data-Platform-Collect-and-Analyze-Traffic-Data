@@ -117,3 +117,29 @@ models:
         description: "Thứ trong tuần: 0 là Chủ nhật, 6 là Thứ bảy"
         tests:
           - not_null
+
+  - name: fact_incident_lifecycle
+    description: "Bảng SCD Type 2 theo dõi vòng đời từng sự cố giao thông (first_seen, last_seen, duration_minutes, is_active)"
+    columns:
+      - name: lifecycle_id
+        description: "Khóa chính của vòng đời sự cố (city_id + incident_id)"
+        tests:
+          - unique
+          - not_null
+      - name: city_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_city')
+                field: city_id
+      - name: incident_type
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_incident_type')
+                field: incident_type
+      - name: duration_minutes
+        tests:
+          - not_null

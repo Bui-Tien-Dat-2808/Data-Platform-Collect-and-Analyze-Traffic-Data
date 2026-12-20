@@ -1,6 +1,7 @@
 """Serverless cloud orchestrator CLI for GitHub Actions and local Direct-S3 runs."""
 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -34,6 +35,7 @@ INCIDENT_DBT_MODELS = [
     "dim_incident_type",
     "fact_traffic_incidents",
     "agg_hourly_incident_summary",
+    "fact_incident_lifecycle",
 ]
 FLOW_DBT_MODELS = [
     "dim_corridor",
@@ -90,9 +92,24 @@ def _floor_to_five_minutes(dt_utc: datetime) -> datetime:
     return dt_utc.replace(minute=floored_minute, second=0, microsecond=0)
 
 
+def _get_tier1_city_ids() -> list[str]:
+    """Load Tier-1 city IDs from config/cities_config.json (fallback HAN/DAD/SGN)."""
+    config_path = PROJECT_ROOT / "config" / "cities_config.json"
+    try:
+        cities = json.loads(config_path.read_text(encoding="utf-8"))
+        tier1 = [
+            str(entry["city_id"]).strip().upper()
+            for entry in cities
+            if int(entry.get("tier", 1)) == 1 and entry.get("city_id")
+        ]
+        return tier1 or ["HAN", "DAD", "SGN"]
+    except Exception:
+        return ["HAN", "DAD", "SGN"]
+
+
 def _get_db_watermarks() -> dict | None:
     """
-    Query Postgres for the latest incident, flow, and retention prune watermarks.
+    Query Postgres for the latest Tier-1 incident, flow, and retention prune watermarks.
     Fails open returning None if Postgres is unreachable.
     """
     conn = None
@@ -104,10 +121,14 @@ def _get_db_watermarks() -> dict | None:
             "last_prune_date_vn": None,
             "has_flow_table": False,
         }
+        tier1_ids = _get_tier1_city_ids()
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass('public.stg_traffic_incidents');")
             if cur.fetchone()[0]:
-                cur.execute("SELECT MAX(fetched_at_utc) FROM stg_traffic_incidents;")
+                cur.execute(
+                    "SELECT MAX(fetched_at_utc) FROM stg_traffic_incidents WHERE city_id = ANY(%s);",
+                    (tier1_ids,),
+                )
                 last_inc = cur.fetchone()[0]
                 if isinstance(last_inc, datetime):
                     if last_inc.tzinfo is None:
