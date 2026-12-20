@@ -204,6 +204,8 @@ class PruneSnapshotsTests(unittest.TestCase):
             ("fact_traffic_incidents",), (120,),
             ("stg_traffic_flow",), (10,),
             ("fact_traffic_flow_15min",), (10,),
+            ("stg_weather_observations",), (63,),
+            ("pred_traffic_forecast",), (9,),
         ]
         mock_conn = MagicMock()
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
@@ -218,6 +220,8 @@ class PruneSnapshotsTests(unittest.TestCase):
                 "fact_traffic_incidents": 120,
                 "stg_traffic_flow": 10,
                 "fact_traffic_flow_15min": 10,
+                "stg_weather_observations": 63,
+                "pred_traffic_forecast": 9,
             },
         )
         mock_conn.commit.assert_not_called()
@@ -229,6 +233,8 @@ class PruneSnapshotsTests(unittest.TestCase):
             ("fact_traffic_incidents",),
             None,
             None,
+            ("stg_weather_observations",),
+            ("pred_traffic_forecast",),
         ]
         mock_cur.rowcount = 50
         mock_conn = MagicMock()
@@ -241,12 +247,17 @@ class PruneSnapshotsTests(unittest.TestCase):
         self.assertEqual(counts["fact_traffic_incidents"], 50)
         self.assertEqual(counts["stg_traffic_flow"], 0)
         self.assertEqual(counts["fact_traffic_flow_15min"], 0)
+        self.assertEqual(counts["stg_weather_observations"], 50)
+        self.assertEqual(counts["pred_traffic_forecast"], 50)
         mock_conn.commit.assert_called_once()
 
         executed_sql = "\n".join(str(call.args[0]) for call in mock_cur.execute.call_args_list)
         self.assertIn("fetched_at_utc < l.max_utc", executed_sql)
         self.assertNotIn("agg_hourly_incident_summary", executed_sql)
         self.assertNotIn("fact_hourly_traffic_summary", executed_sql)
+        self.assertNotIn("fact_weather_hourly", executed_sql)
+        self.assertNotIn("fact_incident_lifecycle", executed_sql)
+        self.assertNotIn("ml_model_metrics", executed_sql)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 10
     env:
       TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       POSTGRES_HOST: ${{ secrets.POSTGRES_HOST }}
       POSTGRES_PORT: ${{ secrets.POSTGRES_PORT }}

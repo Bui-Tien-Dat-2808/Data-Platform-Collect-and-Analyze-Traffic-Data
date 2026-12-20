@@ -1,7 +1,7 @@
 """
 Rolling 7-day retention pruning for PostgreSQL detail staging & fact tables.
-Preserves the latest snapshot per city/point and never deletes Gold hourly aggregates
-or SCD Type 2 lifecycle rows (`fact_incident_lifecycle`).
+Preserves the latest snapshot per city/point and never deletes Gold hourly aggregates,
+`fact_weather_hourly`, `fact_incident_lifecycle`, or `ml_model_metrics`.
 """
 
 import argparse
@@ -161,6 +161,47 @@ def prune_old_snapshots(retention_days: int | None = None, dry_run: bool = False
             JOIN latest_per_point l ON t.point_id = l.point_id
             WHERE t.timestamp_vn < l.max_ts
               AND t.timestamp_vn < (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - (%s)::interval;
+            """,
+        ),
+        (
+            "stg_weather_observations",
+            """
+            WITH latest_per_city AS (
+                SELECT city_id, MAX(observed_at_utc) AS max_utc
+                FROM stg_weather_observations
+                GROUP BY city_id
+            )
+            DELETE FROM stg_weather_observations t
+            USING latest_per_city l
+            WHERE t.city_id = l.city_id
+              AND t.observed_at_utc < l.max_utc
+              AND t.observed_at_utc < NOW() - (%s)::interval;
+            """,
+            """
+            WITH latest_per_city AS (
+                SELECT city_id, MAX(observed_at_utc) AS max_utc
+                FROM stg_weather_observations
+                GROUP BY city_id
+            )
+            SELECT COUNT(*)
+            FROM stg_weather_observations t
+            JOIN latest_per_city l ON t.city_id = l.city_id
+            WHERE t.observed_at_utc < l.max_utc
+              AND t.observed_at_utc < NOW() - (%s)::interval;
+            """,
+        ),
+        (
+            "pred_traffic_forecast",
+            """
+            DELETE FROM pred_traffic_forecast
+            WHERE (%s)::interval IS NOT NULL
+              AND forecast_for_vn < (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '2 days';
+            """,
+            """
+            SELECT COUNT(*)
+            FROM pred_traffic_forecast
+            WHERE (%s)::interval IS NOT NULL
+              AND forecast_for_vn < (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '2 days';
             """,
         ),
     ]

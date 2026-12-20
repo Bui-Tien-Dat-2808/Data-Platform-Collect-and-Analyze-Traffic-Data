@@ -25,8 +25,10 @@ from web.database import (
     get_severity_breakdown,
     get_top_congested_roads,
     get_incident_lifecycle_summary,
+    get_city_weather,
+    get_city_ml_forecast,
 )
-from web.on_demand import ensure_city_fresh
+from web.on_demand import ensure_city_fresh, ensure_weather_fresh
 
 logger = logging.getLogger("TrafficAPI")
 
@@ -243,6 +245,35 @@ def api_get_trends(
         }
     except Exception:
         logger.exception("Failed to fetch trends for city_id=%s hours=%s", city_id, hours)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@app.get("/api/weather-forecast")
+def api_get_weather_forecast(
+    city_id: str = Query(
+        "HAN",
+        min_length=2,
+        max_length=16,
+        pattern=CITY_ID_PATTERN,
+        description="City identifier (e.g., HAN, SGN, DAD, or ALL)",
+    ),
+):
+    """Retrieve latest OpenWeatherMap observation and +1h..+3h ML congestion forecast."""
+    city_id = city_id.upper()
+    try:
+        ensure_weather_fresh(city_id)
+        weather = get_city_weather(city_id)
+        forecast = get_city_ml_forecast(city_id)
+        return {
+            "status": "success",
+            "city_id": city_id,
+            "data": {
+                "weather": weather,
+                "forecast": forecast,
+            },
+        }
+    except Exception:
+        logger.exception("Failed to fetch weather/forecast for city_id=%s", city_id)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @app.get("/api/health")

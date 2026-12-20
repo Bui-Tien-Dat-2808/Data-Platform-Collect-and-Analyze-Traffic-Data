@@ -254,8 +254,28 @@ class CloudOrchestratorTests(unittest.TestCase):
         with patch("scripts.run_cloud_pipeline.subprocess.run") as mock_subproc:
             plan = run_cloud_pipeline.run_cloud_pipeline(mode="full", dry_run=True)
 
-        self.assertEqual(plan, {"incidents": True, "flow": True, "prune": False})
+        self.assertEqual(
+            plan,
+            {
+                "incidents": True,
+                "flow": True,
+                "weather": True,
+                "ml_forecast": True,
+                "ml_retrain": False,
+                "prune": False,
+            },
+        )
         mock_subproc.assert_not_called()
+
+        weather_plan = run_cloud_pipeline.resolve_execution_plan("weather")
+        self.assertTrue(weather_plan["weather"])
+        self.assertTrue(weather_plan["ml_forecast"])
+        self.assertFalse(weather_plan["incidents"])
+
+        ml_plan = run_cloud_pipeline.resolve_execution_plan("ml")
+        self.assertTrue(ml_plan["ml_forecast"])
+        self.assertTrue(ml_plan["ml_retrain"])
+        self.assertFalse(ml_plan["weather"])
 
     def test_watermark_execution_plan_handles_cron_jitter(self):
         # 03:17 VN = 20:17 UTC (previous day): jittered past 03:00 -> prune still triggers if not yet run today
@@ -342,7 +362,10 @@ class CloudOrchestratorTests(unittest.TestCase):
     def test_get_db_watermarks_filters_incidents_by_tier1_cities(self):
         last_inc = datetime(2026, 12, 20, 4, 0, tzinfo=timezone.utc)
         last_flow = datetime(2026, 12, 20, 11, 0)
+        last_weather = datetime(2026, 12, 20, 3, 45, tzinfo=timezone.utc)
+        last_forecast = datetime(2026, 12, 20, 3, 50, tzinfo=timezone.utc)
         prune_date = date(2026, 12, 20)
+        ml_date = date(2026, 12, 20)
 
         mock_cur = MagicMock()
         mock_cur.fetchone.side_effect = [
@@ -350,8 +373,15 @@ class CloudOrchestratorTests(unittest.TestCase):
             (last_inc,),
             ("stg_traffic_flow",),
             (last_flow,),
+            ("stg_weather_observations",),
+            (last_weather,),
+            ("pred_traffic_forecast",),
+            (last_forecast,),
             ("pipeline_maintenance_log",),
-            (prune_date,),
+        ]
+        mock_cur.fetchall.return_value = [
+            ("prune_old_snapshots", prune_date),
+            ("ml_retrain", ml_date),
         ]
         mock_conn = MagicMock()
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
@@ -360,7 +390,10 @@ class CloudOrchestratorTests(unittest.TestCase):
             watermarks = run_cloud_pipeline._get_db_watermarks()
 
         self.assertEqual(watermarks["last_incident_utc"], last_inc)
+        self.assertEqual(watermarks["last_weather_utc"], last_weather)
+        self.assertEqual(watermarks["last_forecast_utc"], last_forecast)
         self.assertEqual(watermarks["last_prune_date_vn"], prune_date)
+        self.assertEqual(watermarks["last_ml_retrain_date_vn"], ml_date)
         self.assertTrue(watermarks["has_flow_table"])
         tier1_query_calls = [
             call for call in mock_cur.execute.call_args_list
@@ -369,6 +402,42 @@ class CloudOrchestratorTests(unittest.TestCase):
         self.assertEqual(len(tier1_query_calls), 1)
         self.assertEqual(set(tier1_query_calls[0].args[1][0]), {"HAN", "DAD", "SGN"})
         mock_conn.close.assert_called_once()
+
+    def test_watermark_execution_plan_handles_weather_and_ml_schedules(self):
+        vn_1400_utc = datetime(2026, 12, 20, 7, 0, 0, tzinfo=timezone.utc)
+        with patch.dict(os.environ, {"OPENWEATHER_API_KEY": "dummy-owm-key"}):
+            plan_due = run_cloud_pipeline.resolve_execution_plan(
+                "auto",
+                now_utc=vn_1400_utc,
+                watermarks={
+                    "last_incident_utc": vn_1400_utc - timedelta(minutes=5),
+                    "last_flow_vn": vn_1400_utc.astimezone(run_cloud_pipeline.VN_TZ) - timedelta(minutes=5),
+                    "last_weather_utc": vn_1400_utc - timedelta(minutes=30),
+                    "last_forecast_utc": vn_1400_utc - timedelta(minutes=30),
+                    "last_prune_date_vn": date(2026, 12, 20),
+                    "last_ml_retrain_date_vn": date(2026, 12, 20),
+                },
+            )
+            plan_fresh = run_cloud_pipeline.resolve_execution_plan(
+                "auto",
+                now_utc=vn_1400_utc,
+                watermarks={
+                    "last_incident_utc": vn_1400_utc - timedelta(minutes=5),
+                    "last_flow_vn": vn_1400_utc.astimezone(run_cloud_pipeline.VN_TZ) - timedelta(minutes=5),
+                    "last_weather_utc": vn_1400_utc - timedelta(minutes=10),
+                    "last_forecast_utc": vn_1400_utc - timedelta(minutes=10),
+                    "last_prune_date_vn": date(2026, 12, 20),
+                    "last_ml_retrain_date_vn": date(2026, 12, 19),
+                },
+            )
+
+        self.assertTrue(plan_due["weather"])
+        self.assertTrue(plan_due["ml_forecast"])
+        self.assertFalse(plan_due["ml_retrain"])
+
+        self.assertFalse(plan_fresh["weather"])
+        self.assertFalse(plan_fresh["ml_forecast"])
+        self.assertTrue(plan_fresh["ml_retrain"])
 
 
 class EmptySilverLoaderTests(unittest.TestCase):

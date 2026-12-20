@@ -143,3 +143,40 @@ models:
       - name: duration_minutes
         tests:
           - not_null
+
+  - name: fact_weather_hourly
+    description: "Bảng tổng hợp thời tiết theo giờ (OpenWeatherMap 2.5) cho 63 tỉnh/thành"
+    columns:
+      - name: city_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_city')
+                field: city_id
+      - name: date_key
+        tests:
+          - not_null
+      - name: hour_key
+        tests:
+          - not_null
+
+  - name: mart_traffic_weather_features
+    description: "Bảng feature engineering kết hợp giao thông và thời tiết phục vụ huấn luyện ML dự báo ùn tắc"
+    columns:
+      - name: city_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_city')
+                field: city_id
+      - name: date_key
+        tests:
+          - not_null
+      - name: hour_key
+        tests:
+          - not_null
+      - name: total_incidents
+        tests:
+          - not_null

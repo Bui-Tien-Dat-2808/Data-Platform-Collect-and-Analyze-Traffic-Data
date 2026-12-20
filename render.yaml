@@ -17,9 +17,13 @@ services:
         value: "2.4"
       - key: TOMTOM_API_KEY
         sync: false
+      - key: OPENWEATHER_API_KEY
+        sync: false
       - key: CORS_ALLOW_ORIGINS
         sync: false
       - key: ON_DEMAND_CACHE_TTL_MINUTES
         value: "10"
       - key: ON_DEMAND_DAILY_LIMIT
         value: "300"
+      - key: WEATHER_CACHE_TTL_MINUTES
+        value: "30"
