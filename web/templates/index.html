@@ -872,6 +872,20 @@
       .incident-button { min-height: 52px; }
     }
 
+    @media (max-width: 900px) {
+      .analytics-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+      .analytics-card { min-height: 300px; }
+      .comparison-split { grid-template-columns: minmax(0, 1fr); }
+      .comparison-chart-wrap { min-height: 210px; height: 220px; }
+      .comparison-list { max-height: 190px; }
+      .lifecycle-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    }
+
+    @media (max-width: 480px) {
+      .lifecycle-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+      .lifecycle-stat { padding: 8px 10px; flex-direction: column; align-items: flex-start; gap: 2px; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
       .map-symbol.accident::after, .map-focus-pulse::after { display: none; }
