@@ -455,7 +455,7 @@ class WebApiTests(unittest.TestCase):
         self.assertIn("default-src 'self'", csp)
         self.assertIn("https://api.map4d.vn", csp)
         html = response.text
-        self.assertIn("/static/styles.css?v=9.1", html)
+        self.assertIn("/static/styles.css?v=9.2", html)
         self.assertIn("/static/app.js?v=9.1", html)
         for select_id in ("citySelect", "analyticsCitySelect", "forecastCitySelect"):
             self.assertRegex(
