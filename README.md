@@ -80,7 +80,7 @@ flowchart LR
   - **Day/Night Adaptive Quota:** Incidents every 5m day / 30m night + Flow every 15m day / 30m night = **`1,746` TomTom req/day** (under the `2,500 req/day` free limit, reserving headroom for Tier-2 on-demand lookups); Weather runs every 30m day / 60m night via `OPENWEATHER_API_KEY` (0 impact on TomTom quota).
   - **Jitter-Proof Cloud Scheduling & S3 Retention:** [`scripts/run_cloud_pipeline.py`](scripts/run_cloud_pipeline.py) uses Tier-1 PostgreSQL watermarks (`pipeline_maintenance_log`) and batch-only weather watermarks so GitHub Actions cron jitter never skips Flow, 63-province Weather/ML runs, or daily `prune_old_snapshots.py` retention (`VACUUM ANALYZE` + optional S3 Silver `--prune-s3-silver` / `S3_SILVER_RETENTION_DAYS`).
   - **Neon Pool Auto-Recovery & API Hardening:** Both [`web/database.py`](web/database.py) (`_run_query`, `check_db_health`) and [`web/on_demand.py`](web/on_demand.py) configure TCP keepalives and automatically roll back, close stale SSL sockets, and retry once after Neon auto-suspend wakeups; [`web/server.py`](web/server.py) enforces `Content-Security-Policy` headers and per-IP rate limiting (`API_RATE_LIMIT_PER_MIN`) on `/api/dashboard` and `/api/weather-forecast`.
-- **Automated CI Gate & Test Suite:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `79+` unit tests (`pytest`), `node --check`, and `dbt parse` on every push/PR covering S3 storage adapter (`boto3` retries), Kafka-to-Bronze, Silver batch reads, Day/Night & watermark scheduling, Weather & ML forecasting, FastAPI endpoints, pool retry, and quota guards.
+- **Automated CI Gate & Modular Test Suite:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the full unit test suite (`pytest` across `tests/`, including [`tests/test_database_units.py`](tests/test_database_units.py) and [`tests/test_weather_ml.py`](tests/test_weather_ml.py)), `node --check`, and `dbt parse` on every push/PR covering S3 storage adapter (`boto3` retries), Kafka-to-Bronze, Silver batch reads, Day/Night & watermark scheduling, Weather & ML forecasting, FastAPI endpoints, pool retry, rate limiting, and quota guards.
 
 ---
 
@@ -146,12 +146,17 @@ flowchart LR
 │   ├── load_incidents_to_postgres.py   # Idempotent Silver -> stg_traffic_incidents
 │   ├── load_to_postgres.py             # Idempotent Silver -> stg_traffic_flow
 │   └── prune_old_snapshots.py          # 7-day rolling retention + VACUUM ANALYZE + optional S3 Silver prune
-├── tests/                              # pytest test suite (79+ tests)
+├── tests/                              # pytest suite (incl. test_database_units.py & test_weather_ml.py)
 ├── web/
 │   ├── Dockerfile & requirements-web.txt
-│   ├── server.py, database.py, on_demand.py
-│   ├── templates/index.html
-│   └── static/app.js
+│   ├── server.py & on_demand.py
+│   ├── database.py                     # Backward-compatible facade re-exporting web/db/*
+│   ├── db/                             # Modular DB layer: pool.py, incidents.py, analytics.py, forecast.py
+│   ├── templates/index.html            # Clean semantic HTML shell
+│   └── static/
+│       ├── styles.css                  # Extracted responsive stylesheet
+│       ├── app.js                      # Main orchestrator & Map4D controller
+│       └── js/                         # Native ESM: constants.js, analyticsView.js, forecastView.js
 ├── .env.example
 ├── render.yaml                         # Render Blueprint for Web Service
 ├── requirements.txt

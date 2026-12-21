@@ -447,14 +447,15 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
         self.assertEqual(trends_resp.json()["data"]["lifecycle"], sample_lifecycle)
 
-    def test_index_html_streamlined_ui_and_v812_assets(self):
+    def test_index_html_streamlined_ui_and_v90_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         csp = response.headers.get("content-security-policy", "")
         self.assertIn("default-src 'self'", csp)
         self.assertIn("https://api.map4d.vn", csp)
         html = response.text
-        self.assertIn("/static/app.js?v=8.12", html)
+        self.assertIn("/static/styles.css?v=9.0", html)
+        self.assertIn("/static/app.js?v=9.0", html)
         for expected_id in (
             "tabForecast",
             "forecastView",
@@ -482,6 +483,11 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("traffic-tiles", response.text)
         self.assertNotIn("createFlowTileOverlay", response.text)
+
+    def test_static_v90_css_and_es_modules_served(self):
+        for asset in ("/static/styles.css", "/static/js/constants.js"):
+            response = self.client.get(asset)
+            self.assertEqual(response.status_code, 200, f"Expected 200 for {asset}")
 
     def test_security_headers_attached_to_responses(self):
         response = self.client.get("/api/health")

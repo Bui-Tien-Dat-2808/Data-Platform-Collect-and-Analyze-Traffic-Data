@@ -1,3 +1,29 @@
+import {
+  chartColorByLabel,
+  cleanRoadName,
+  conciseIncidentType,
+  escapeHtml,
+  fallbackChartColors,
+  fetchJson,
+  formatNumber,
+  getIncidentGroup,
+  localizeDescription,
+  localizeIncidentType,
+  safeColor,
+  severityBadge
+} from './js/constants.js';
+import {
+  renderCityComparison,
+  renderHourlyTrendChart,
+  renderLifecycleSummary,
+  renderSeverityChart,
+  renderTopRoadsChart
+} from './js/analyticsView.js';
+import {
+  renderForecastView,
+  renderMapWeatherChip
+} from './js/forecastView.js';
+
 const REFRESH_INTERVAL_SECONDS = 60;
 
 let map = null;
@@ -9,12 +35,6 @@ let analyticsCityId = 'HAN';
 let forecastCityId = 'HAN';
 let refreshCountdown = REFRESH_INTERVAL_SECONDS;
 let chartInstance = null;
-let hourlyTrendChart = null;
-let cityComparisonChart = null;
-let severityChart = null;
-let topRoadsChart = null;
-let mlForecastChart = null;
-let mlImpactChart = null;
 let activeView = 'map';
 let trendsRequestSequence = 0;
 let forecastRequestSequence = 0;
@@ -42,117 +62,6 @@ let cities = {
   SGN: { name: 'TP. Hồ Chí Minh', center: [10.7769, 106.7009], zoom: 12, tier: 1, region: 'Miền Nam' },
   DAD: { name: 'Đà Nẵng', center: [16.0544, 108.2022], zoom: 13, tier: 1, region: 'Miền Trung' }
 };
-
-const INCIDENT_TYPE_VI = {
-  'traffic jam': 'Ùn tắc giao thông',
-  'road closed': 'Đóng đường',
-  'road works': 'Đang thi công',
-  'lane closed': 'Đóng làn đường',
-  accident: 'Tai nạn giao thông',
-  'broken down vehicle': 'Xe gặp sự cố',
-  flooding: 'Ngập lụt',
-  rain: 'Mưa lớn',
-  fog: 'Sương mù',
-  wind: 'Gió mạnh',
-  ice: 'Đường trơn trượt',
-  'dangerous conditions': 'Điều kiện nguy hiểm',
-  detour: 'Đường vòng',
-  unknown: 'Sự cố khác'
-};
-
-const CONCISE_INCIDENT_TYPE_VI = {
-  'traffic jam': 'Ùn tắc',
-  'road closed': 'Đóng đường',
-  'road works': 'Thi công',
-  'lane closed': 'Đóng làn',
-  accident: 'Tai nạn',
-  'broken down vehicle': 'Xe sự cố',
-  flooding: 'Ngập lụt',
-  rain: 'Mưa lớn',
-  fog: 'Sương mù',
-  wind: 'Gió mạnh',
-  ice: 'Trơn trượt',
-  'dangerous conditions': 'Nguy hiểm',
-  detour: 'Đường vòng',
-  unknown: 'Khác'
-};
-
-const DESCRIPTION_TRANSLATIONS = [
-  ['stationary traffic', 'Giao thông đứng yên'],
-  ['queuing traffic', 'Xe xếp hàng dài'],
-  ['slow traffic', 'Di chuyển chậm'],
-  ['broken down vehicle', 'Xe gặp sự cố'],
-  ['lane closed', 'Đóng làn đường'],
-  ['roadworks', 'Đang thi công'],
-  ['accident', 'Tai nạn giao thông'],
-  ['closed', 'Đường bị đóng']
-];
-
-const chartColorByLabel = {
-  'Traffic Jam': '#ea2027',
-  'Ùn tắc giao thông': '#ea2027',
-  'Road Closed': '#30336b',
-  'Đóng đường': '#30336b',
-  'Road Works': '#475569',
-  'Đang thi công': '#475569',
-  'Lane Closed': '#64748b',
-  'Đóng làn đường': '#64748b',
-  Accident: '#7434a4',
-  'Tai nạn giao thông': '#7434a4',
-  'Broken Down Vehicle': '#b45309',
-  'Xe gặp sự cố': '#b45309',
-  Flooding: '#0369a1',
-  'Ngập lụt': '#0369a1',
-  Rain: '#1d4ed8',
-  'Mưa lớn': '#1d4ed8',
-  'Dangerous Conditions': '#c2410c',
-  'Điều kiện nguy hiểm': '#c2410c',
-  Fog: '#475569',
-  'Sương mù': '#475569',
-  Wind: '#0e7490',
-  'Gió mạnh': '#0e7490',
-  Ice: '#0369a1',
-  'Đường trơn trượt': '#0369a1',
-  Detour: '#0f766e',
-  'Đường vòng': '#0f766e',
-  Unknown: '#64748b',
-  'Sự cố khác': '#64748b'
-};
-const fallbackChartColors = ['#b42332', '#b45309', '#7434a4', '#30336b', '#087443', '#1d4ed8'];
-
-function cleanRoadName(value) {
-  if (value === null || value === undefined) return '';
-  return String(value)
-    .trim()
-    .replace(/^["'\u201C\u201D]+|["'\u201C\u201D]+$/g, '')
-    .trim();
-}
-
-function localizeIncidentType(label) {
-  const cleaned = cleanRoadName(label);
-  if (!cleaned) return '';
-  return INCIDENT_TYPE_VI[cleaned.toLowerCase()] || cleaned;
-}
-
-function conciseIncidentType(item) {
-  const cleaned = cleanRoadName(item?.type_label);
-  if (!cleaned) return severityBadge(item);
-  return CONCISE_INCIDENT_TYPE_VI[cleaned.toLowerCase()] || localizeIncidentType(cleaned) || severityBadge(item);
-}
-
-function localizeDescription(text) {
-  const cleaned = cleanRoadName(text);
-  if (!cleaned) return '';
-  const lower = cleaned.toLowerCase();
-  const exact = DESCRIPTION_TRANSLATIONS.find(([en]) => en === lower);
-  if (exact) return exact[1];
-  let localized = cleaned;
-  DESCRIPTION_TRANSLATIONS.forEach(([en, vi]) => {
-    const pattern = new RegExp(`\\b${en}\\b`, 'gi');
-    localized = localized.replace(pattern, vi);
-  });
-  return localized;
-}
 
 async function initializeDashboard() {
   setupEventListeners();
@@ -742,12 +651,6 @@ async function loadDashboardData(cityId, { showListSkeleton = false } = {}) {
   }
 }
 
-async function fetchJson(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`);
-  return response.json();
-}
-
 function setDataMessage(message, state = 'ready') {
   const element = document.getElementById('dataMessage');
   element.textContent = message;
@@ -821,40 +724,6 @@ function updateMapCityName() {
   if (hotspotEl) {
     hotspotEl.hidden = currentCity === 'ALL';
   }
-}
-
-function formatNumber(value, maximumFractionDigits = 1) {
-  const number = Number(value);
-  return Number.isFinite(number)
-    ? new Intl.NumberFormat('vi-VN', { maximumFractionDigits }).format(number)
-    : '0';
-}
-
-function safeColor(value) {
-  return typeof value === 'string' && /^#[\da-f]{6}$/i.test(value) ? value : '#1e40af';
-}
-
-function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  })[character]);
-}
-
-function severityBadge(item) {
-  const type = Number(item.incident_type);
-  if (type === 1) return 'Tai nạn';
-  if ([7, 8].includes(type)) return 'Đóng đường';
-  if (type === 9) return 'Thi công';
-  const delay = Number(item.delay_minutes) || 0;
-  const magnitude = Number(item.magnitude) || 0;
-  if (delay >= 15) return 'Tắc nghiêm trọng';
-  if (delay >= 5 || magnitude >= 3) return 'Ùn tắc';
-  if (delay >= 2 || magnitude === 2) return 'Ùn ứ';
-  return 'Chậm nhẹ';
 }
 
 function getCoordinates(item) {
@@ -1294,16 +1163,6 @@ function applyFocus() {
   showAllButton.hidden = focusedId === null;
 }
 
-function getIncidentGroup(item) {
-  const label = String(item.type_label || '').toLowerCase();
-  const type = Number(item.incident_type);
-  if (type === 1 || label.includes('accident')) return 'accident';
-  if (type === 9 || label.includes('works') || label.includes('construction')) return 'works';
-  if ([7, 8].includes(type) || label.includes('closed')) return 'closed';
-  if (type === 6 || label.includes('jam')) return 'jam';
-  return 'other';
-}
-
 function filterAllows(item) {
   return activeCategory === 'all' || getIncidentGroup(item) === activeCategory;
 }
@@ -1543,17 +1402,23 @@ async function loadTrendsData(cityId) {
     }
     renderLifecycleSummary(result.data.lifecycle || null);
     renderHourlyTrendChart(result.data.hourly || []);
-    renderCityComparison(result.data.city_comparison || []);
+    renderCityComparison(result.data.city_comparison || [], {
+      activeCityId: analyticsCityId,
+      onSelectCity: loadTrendsData
+    });
     renderSeverityChart(result.data.severity_breakdown || []);
-    renderTopRoadsChart(result.data.top_roads || []);
+    renderTopRoadsChart(result.data.top_roads || [], { activeCityId: analyticsCityId });
   } catch (error) {
     if (reqId !== trendsRequestSequence) return;
     console.error('Không thể tải dữ liệu xu hướng:', error);
     renderLifecycleSummary(null);
     renderHourlyTrendChart([]);
-    renderCityComparison([]);
+    renderCityComparison([], {
+      activeCityId: analyticsCityId,
+      onSelectCity: loadTrendsData
+    });
     renderSeverityChart([]);
-    renderTopRoadsChart([]);
+    renderTopRoadsChart([], { activeCityId: analyticsCityId });
   }
 }
 
@@ -1574,112 +1439,6 @@ async function loadWeatherChipForCity(cityId) {
   }
 }
 
-const WEATHER_METRIC_SVGS = {
-  feels: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>',
-  humidity: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>',
-  rain: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.9A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.24"></path><path d="M8 19v2m4-4v2m4-2v2"></path></svg>',
-  wind: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"></path><path d="M9.6 4.6A2 2 0 1 1 11 8H2"></path><path d="M12.6 19.4A2 2 0 1 0 14 16H2"></path></svg>',
-  visibility: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg>',
-  pressure: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="m12 12 4-3"></path></svg>',
-  cloud: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>',
-  info: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 16v-4m0-4h.01"></path></svg>'
-};
-
-function getWeatherSvg(weatherMain, rainMm) {
-  const main = String(weatherMain || '').toLowerCase();
-  if (main.includes('thunder') || main.includes('storm')) {
-    return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path><path d="m13 13-2 4h4l-2 4"></path></svg>';
-  }
-  if (main.includes('rain') || main.includes('drizzle') || Number(rainMm) > 0) {
-    return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.9A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.24"></path><path d="M8 19v2m4-4v2m4-2v2"></path></svg>';
-  }
-  if (main.includes('cloud') || main.includes('mist') || main.includes('fog') || main.includes('haze')) {
-    return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>';
-  }
-  return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>';
-}
-
-function renderMapWeatherChip(weather, cityId) {
-  const chip = document.getElementById('mapWeatherChip');
-  const iconEl = document.getElementById('mapWeatherIcon');
-  const textEl = document.getElementById('mapWeatherText');
-  const metricsEl = document.getElementById('mapWeatherMetrics');
-  if (!chip || !iconEl || !textEl) return;
-
-  if (!weather || cityId === 'ALL' || weather.temp_c === null || weather.temp_c === undefined) {
-    chip.hidden = true;
-    chip.className = 'weather-chip';
-    chip.removeAttribute('title');
-    if (metricsEl) metricsEl.replaceChildren();
-    return;
-  }
-
-  const temp = Math.round(Number(weather.temp_c));
-  const rawDesc = String(weather.weather_desc || weather.weather_main || '').trim();
-  const desc = rawDesc ? `${rawDesc.charAt(0).toUpperCase()}${rawDesc.slice(1)}` : 'Ổn định';
-  const rainMm = Number(weather.rain_1h_mm) || 0;
-  const main = String(weather.weather_main || '').toLowerCase();
-
-  chip.className = 'weather-chip';
-  if (main.includes('thunder') || main.includes('storm')) {
-    chip.classList.add('is-storm');
-  } else if (main.includes('rain') || main.includes('drizzle') || rainMm > 0) {
-    chip.classList.add('is-rain');
-  } else if (temp >= 34) {
-    chip.classList.add('is-hot');
-  }
-
-  iconEl.innerHTML = getWeatherSvg(weather.weather_main, rainMm);
-  textEl.textContent = `${temp}°C · ${desc}`;
-
-  if (metricsEl) {
-    const segs = [];
-    if (weather.feels_like_c !== null && weather.feels_like_c !== undefined) {
-      segs.push({ svg: WEATHER_METRIC_SVGS.feels, text: `Cảm giác ${Math.round(Number(weather.feels_like_c))}°C`, cls: 'weather-metric' });
-    }
-    if (weather.humidity_pct !== null && weather.humidity_pct !== undefined) {
-      segs.push({ svg: WEATHER_METRIC_SVGS.humidity, text: `Độ ẩm ${weather.humidity_pct}%`, cls: 'weather-metric' });
-    }
-    segs.push({
-      svg: WEATHER_METRIC_SVGS.rain,
-      text: `Mưa ${formatNumber(rainMm, 1)} mm/h`,
-      cls: rainMm > 0 ? 'weather-metric is-rain-alert' : 'weather-metric'
-    });
-    if (weather.wind_speed_ms !== null && weather.wind_speed_ms !== undefined) {
-      segs.push({ svg: WEATHER_METRIC_SVGS.wind, text: `Gió ${formatNumber(weather.wind_speed_ms, 1)} m/s`, cls: 'weather-metric' });
-    }
-    if (weather.visibility_m !== null && weather.visibility_m !== undefined) {
-      segs.push({ svg: WEATHER_METRIC_SVGS.visibility, text: `Tầm nhìn ${formatNumber(Number(weather.visibility_m) / 1000, 1)} km`, cls: 'weather-metric' });
-    }
-    metricsEl.innerHTML = segs
-      .map((s) => `<span class="${s.cls}">${s.svg}<span>${escapeHtml(s.text)}</span></span>`)
-      .join('');
-  }
-
-  const tooltipParts = [];
-  if (weather.pressure_hpa !== null && weather.pressure_hpa !== undefined) {
-    tooltipParts.push(`Áp suất ${weather.pressure_hpa} hPa`);
-  }
-  if (weather.clouds_pct !== null && weather.clouds_pct !== undefined) {
-    tooltipParts.push(`Độ phủ mây ${weather.clouds_pct}%`);
-  }
-  const fTemp = weather.forecast_temp_3h_c !== null && weather.forecast_temp_3h_c !== undefined
-    ? `${Math.round(Number(weather.forecast_temp_3h_c))}°C`
-    : '--';
-  const fRain = formatNumber(weather.forecast_rain_3h_mm ?? 0, 1);
-  tooltipParts.push(`Dự báo 3h tới: ${fTemp}, mưa ${fRain} mm`);
-  chip.title = tooltipParts.join(' · ');
-  chip.hidden = false;
-}
-
-function getRiskColor(risk) {
-  const lower = String(risk || '').toLowerCase();
-  if (lower.includes('rất cao')) return '#dc2626';
-  if (lower.includes('cao')) return '#f97316';
-  if (lower.includes('trung')) return '#f59e0b';
-  return '#10ac84';
-}
-
 async function loadForecastTabData(cityId) {
   forecastCityId = cityId;
   const reqId = ++forecastRequestSequence;
@@ -1697,606 +1456,4 @@ async function loadForecastTabData(cityId) {
     console.error('Không thể tải dự báo ML:', error);
     renderForecastView(null, null, cityId);
   }
-}
-
-function renderForecastView(weather, forecast, cityId) {
-  const points = Array.isArray(forecast?.points) ? forecast.points : [];
-
-  renderForecastWeatherBar(weather, cityId);
-  renderForecastCards(points);
-  renderMlForecastChart(forecast?.current || null, points);
-  renderMlImpactChart(forecast?.factors || []);
-}
-
-function renderForecastWeatherBar(weather, cityId) {
-  const bar = document.getElementById('forecastWeatherBar');
-  if (!bar) return;
-
-  if (!weather || cityId === 'ALL' || weather.temp_c === null || weather.temp_c === undefined) {
-    bar.hidden = true;
-    bar.replaceChildren();
-    return;
-  }
-
-  const rainMm = Number(weather.rain_1h_mm) || 0;
-  const rawDesc = String(weather.weather_desc || weather.weather_main || '').trim();
-  const desc = rawDesc ? `${rawDesc.charAt(0).toUpperCase()}${rawDesc.slice(1)}` : 'Ổn định';
-  const items = [
-    { svg: getWeatherSvg(weather.weather_main, rainMm), text: `${Math.round(Number(weather.temp_c))}°C · ${desc}`, cls: 'forecast-weather-item is-highlight' }
-  ];
-  if (weather.feels_like_c != null) {
-    items.push({ svg: WEATHER_METRIC_SVGS.feels, text: `Cảm giác ${Math.round(Number(weather.feels_like_c))}°C`, cls: 'forecast-weather-item' });
-  }
-  if (weather.humidity_pct != null) {
-    items.push({ svg: WEATHER_METRIC_SVGS.humidity, text: `Độ ẩm ${weather.humidity_pct}%`, cls: 'forecast-weather-item' });
-  }
-  if (weather.pressure_hpa != null) {
-    items.push({ svg: WEATHER_METRIC_SVGS.pressure, text: `${weather.pressure_hpa} hPa`, cls: 'forecast-weather-item' });
-  }
-  if (weather.clouds_pct != null) {
-    items.push({ svg: WEATHER_METRIC_SVGS.cloud, text: `Mây ${weather.clouds_pct}%`, cls: 'forecast-weather-item' });
-  }
-  if (weather.wind_speed_ms != null) {
-    items.push({ svg: WEATHER_METRIC_SVGS.wind, text: `Gió ${formatNumber(weather.wind_speed_ms, 1)} m/s`, cls: 'forecast-weather-item' });
-  }
-  if (weather.visibility_m != null) {
-    items.push({ svg: WEATHER_METRIC_SVGS.visibility, text: `Tầm nhìn ${formatNumber(Number(weather.visibility_m) / 1000, 1)} km`, cls: 'forecast-weather-item' });
-  }
-  items.push({ svg: WEATHER_METRIC_SVGS.rain, text: `Mưa 1h: ${formatNumber(rainMm, 1)} mm`, cls: rainMm > 0 ? 'forecast-weather-item is-highlight' : 'forecast-weather-item' });
-  const fTemp = weather.forecast_temp_3h_c != null ? `${Math.round(Number(weather.forecast_temp_3h_c))}°C` : '--';
-  const fRain = formatNumber(weather.forecast_rain_3h_mm ?? 0, 1);
-  items.push({ svg: WEATHER_METRIC_SVGS.info, text: `Dự báo 3h tới: ${fTemp} · mưa ${fRain} mm`, cls: 'forecast-weather-item is-highlight' });
-
-  bar.innerHTML = items.map((it) => `<span class="${it.cls}">${it.svg}<span>${escapeHtml(it.text)}</span></span>`).join('');
-  bar.hidden = false;
-}
-
-function renderForecastCards(points) {
-  const grid = document.getElementById('forecastCardsGrid');
-  if (!grid) return;
-
-  if (!Array.isArray(points) || points.length === 0) {
-    grid.innerHTML = '<article class="forecast-card"><p class="forecast-card-note">Chưa có dữ liệu dự báo cho khu vực này.</p></article>';
-    return;
-  }
-
-  grid.innerHTML = points.map((pt) => {
-    const horizon = Number(pt.horizon_hours) || 1;
-    const hourLabel = pt.hour_label || `+${horizon}h`;
-    const predInc = formatNumber(pt.predicted_incidents || 0, 1);
-    const predDelay = formatNumber(pt.predicted_avg_delay_minutes || 0, 1);
-    const note = pt.weather_impact_note || 'Thời tiết ổn định';
-    return `
-      <article class="forecast-card">
-        <div class="forecast-card-top">
-          <span class="forecast-horizon">+${horizon} giờ · <span class="forecast-time">${escapeHtml(hourLabel)}</span></span>
-        </div>
-        <div class="forecast-card-metrics">
-          <span class="fc-metric"><strong class="fc-metric-val">${escapeHtml(predInc)}</strong><span class="fc-metric-unit">điểm dự kiến</span></span>
-          <span class="fc-metric"><strong class="fc-metric-val">${escapeHtml(predDelay)}</strong><span class="fc-metric-unit">phút trễ TB</span></span>
-        </div>
-        <p class="forecast-card-note">${WEATHER_METRIC_SVGS.info}<span>${escapeHtml(note)}</span></p>
-      </article>
-    `;
-  }).join('');
-}
-
-function renderMlForecastChart(current, points) {
-  const canvas = document.getElementById('mlForecastChart');
-  const emptyEl = document.getElementById('mlForecastChartEmpty');
-  if (!canvas || !emptyEl) return;
-
-  const hasPoints = Array.isArray(points) && points.length > 0;
-  canvas.hidden = !hasPoints;
-  emptyEl.hidden = hasPoints;
-  if (!hasPoints) {
-    if (mlForecastChart) {
-      mlForecastChart.destroy();
-      mlForecastChart = null;
-    }
-    return;
-  }
-
-  const labels = ['Hiện tại (0h)', ...points.map((p) => `+${p.horizon_hours}h (${p.hour_label || ''})`)];
-  const incidents = [
-    Number(current?.total_incidents) || 0,
-    ...points.map((p) => Number(p.predicted_incidents) || 0)
-  ];
-  const delays = [
-    Number(current?.avg_delay_minutes) || 0,
-    ...points.map((p) => Number(p.predicted_avg_delay_minutes) || 0)
-  ];
-  const barColors = [
-    '#64748b',
-    ...points.map((p) => getRiskColor(p.risk_level))
-  ];
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  if (mlForecastChart) {
-    mlForecastChart.data.labels = labels;
-    mlForecastChart.data.datasets[0].data = incidents;
-    mlForecastChart.data.datasets[0].backgroundColor = barColors;
-    mlForecastChart.data.datasets[1].data = delays;
-    mlForecastChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
-    mlForecastChart.update(prefersReducedMotion ? 'none' : undefined);
-    return;
-  }
-
-  mlForecastChart = new Chart(canvas.getContext('2d'), {
-    data: {
-      labels,
-      datasets: [
-        {
-          type: 'bar',
-          label: 'Điểm ùn tắc',
-          data: incidents,
-          backgroundColor: barColors,
-          borderRadius: 8,
-          maxBarThickness: 46,
-          yAxisID: 'y',
-          order: 2
-        },
-        {
-          type: 'line',
-          label: 'Độ trễ TB (phút)',
-          data: delays,
-          borderColor: '#1e40af',
-          backgroundColor: 'rgba(30, 64, 175, 0.12)',
-          borderWidth: 2.5,
-          tension: 0.35,
-          pointRadius: 4,
-          pointHoverRadius: 6,
-          yAxisID: 'y1',
-          order: 1
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: prefersReducedMotion ? false : { duration: 400 },
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11.5 } } }
-      },
-      scales: {
-        x: { grid: { display: false }, ticks: { font: { size: 11 } } },
-        y: { type: 'linear', position: 'left', beginAtZero: true, title: { display: true, text: 'Số điểm ùn tắc' } },
-        y1: { type: 'linear', position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Độ trễ TB (phút)' } }
-      }
-    }
-  });
-}
-
-function renderMlImpactChart(factors) {
-  const canvas = document.getElementById('mlImpactChart');
-  const emptyEl = document.getElementById('mlImpactChartEmpty');
-  if (!canvas || !emptyEl) return;
-
-  const rows = Array.isArray(factors) ? factors : [];
-  canvas.hidden = rows.length === 0;
-  emptyEl.hidden = rows.length > 0;
-  if (rows.length === 0) {
-    if (mlImpactChart) {
-      mlImpactChart.destroy();
-      mlImpactChart = null;
-    }
-    return;
-  }
-
-  const labels = rows.map((f) => f.label || f.key);
-  const scores = rows.map((f) => Math.max(0, Math.min(100, Number(f.score) || 0)));
-  const colors = rows.map((f) => {
-    if (f.level === 'high') return '#dc2626';
-    if (f.level === 'medium') return '#f59e0b';
-    return '#10ac84';
-  });
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const tooltipCallbacks = {
-    label(context) {
-      const factor = rows[context.dataIndex] || {};
-      return `Mức độ: ${context.raw}/100 (${factor.value_text || ''})`;
-    }
-  };
-
-  if (mlImpactChart) {
-    mlImpactChart.data.labels = labels;
-    mlImpactChart.data.datasets[0].data = scores;
-    mlImpactChart.data.datasets[0].backgroundColor = colors;
-    mlImpactChart.options.plugins.tooltip.callbacks = tooltipCallbacks;
-    mlImpactChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
-    mlImpactChart.update(prefersReducedMotion ? 'none' : undefined);
-    return;
-  }
-
-  mlImpactChart = new Chart(canvas.getContext('2d'), {
-    type: 'bar',
-    data: {
-      labels,
-      datasets: [{
-        label: 'Chỉ số tác động (0–100)',
-        data: scores,
-        backgroundColor: colors,
-        borderRadius: 8
-      }]
-    },
-    options: {
-      indexAxis: 'y',
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: prefersReducedMotion ? false : { duration: 400 },
-      plugins: {
-        legend: { display: false },
-        tooltip: { callbacks: tooltipCallbacks }
-      },
-      scales: {
-        x: { min: 0, max: 100, title: { display: true, text: 'Điểm tác động (0–100)' } },
-        y: { grid: { display: false }, ticks: { font: { size: 11.5 } } }
-      }
-    }
-  });
-}
-
-function renderLifecycleSummary(lifecycle) {
-  const totalEl = document.getElementById('lcTotal');
-  const clearedEl = document.getElementById('lcCleared');
-  const activeEl = document.getElementById('lcActive');
-  const mttcEl = document.getElementById('lcMttc');
-  if (!totalEl || !clearedEl || !activeEl || !mttcEl) return;
-
-  if (!lifecycle || typeof lifecycle !== 'object') {
-    totalEl.textContent = '--';
-    clearedEl.textContent = '--';
-    activeEl.textContent = '--';
-    mttcEl.textContent = '--';
-    return;
-  }
-
-  const total = Number(lifecycle.total_unique_incidents) || 0;
-  const cleared = Number(lifecycle.cleared_incidents) || 0;
-  const active = Number(lifecycle.active_incidents) || 0;
-  const mttc = Number(lifecycle.avg_clear_minutes) || 0;
-
-  totalEl.textContent = formatNumber(total, 0);
-  clearedEl.textContent = formatNumber(cleared, 0);
-  activeEl.textContent = formatNumber(active, 0);
-  mttcEl.textContent = total > 0 && mttc > 0 ? `${formatNumber(mttc, 1)} phút` : '--';
-}
-
-function renderHourlyTrendChart(hourly) {
-  const canvas = document.getElementById('hourlyTrendChart');
-  const emptyEl = document.getElementById('hourlyTrendEmpty');
-  if (!canvas || !emptyEl) return;
-
-  const rows = Array.isArray(hourly) ? hourly : [];
-  canvas.hidden = rows.length === 0;
-  emptyEl.hidden = rows.length > 0;
-
-  if (rows.length === 0) {
-    if (hourlyTrendChart) {
-      hourlyTrendChart.destroy();
-      hourlyTrendChart = null;
-    }
-    return;
-  }
-
-  const labels = rows.map((r) => r.hour_label || `${String(r.hour_key).padStart(2, '0')}:00`);
-  const counts = rows.map((r) => Number(r.total_incidents) || 0);
-  const avgDelays = rows.map((r) => Number(r.avg_delay_minutes) || 0);
-
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const ctx = canvas.getContext('2d');
-  const areaGradient = ctx.createLinearGradient(0, 0, 0, canvas.clientHeight || 240);
-  areaGradient.addColorStop(0, 'rgba(30, 64, 175, 0.34)');
-  areaGradient.addColorStop(1, 'rgba(30, 64, 175, 0.02)');
-
-  if (hourlyTrendChart) {
-    hourlyTrendChart.data.labels = labels;
-    hourlyTrendChart.data.datasets[0].data = counts;
-    hourlyTrendChart.data.datasets[0].backgroundColor = areaGradient;
-    hourlyTrendChart.data.datasets[1].data = avgDelays;
-    hourlyTrendChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
-    hourlyTrendChart.update(prefersReducedMotion ? 'none' : undefined);
-    return;
-  }
-
-  hourlyTrendChart = new Chart(ctx, {
-    type: 'line',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: 'Số sự cố',
-          data: counts,
-          borderColor: '#1e40af',
-          backgroundColor: areaGradient,
-          fill: true,
-          borderWidth: 2.5,
-          tension: 0.35,
-          pointRadius: 2.5,
-          pointHoverRadius: 5,
-          yAxisID: 'y'
-        },
-        {
-          label: 'Độ trễ TB (phút)',
-          data: avgDelays,
-          borderColor: '#ea2027',
-          backgroundColor: 'rgba(234, 32, 39, 0.08)',
-          borderDash: [5, 4],
-          fill: false,
-          borderWidth: 2,
-          tension: 0.35,
-          pointRadius: 2,
-          pointHoverRadius: 4,
-          yAxisID: 'y1'
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: prefersReducedMotion ? false : { duration: 400 },
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11.5 } } }
-      },
-      scales: {
-        x: { grid: { display: false }, ticks: { maxTicksLimit: 12, maxRotation: 0, font: { size: 10.5 } } },
-        y: {
-          type: 'linear',
-          position: 'left',
-          beginAtZero: true,
-          title: { display: true, text: 'Số sự cố' }
-        },
-        y1: {
-          type: 'linear',
-          position: 'right',
-          beginAtZero: true,
-          grid: { drawOnChartArea: false },
-          title: { display: true, text: 'Độ trễ TB (phút)' }
-        }
-      }
-    }
-  });
-}
-
-function renderCityComparison(comparison) {
-  const canvas = document.getElementById('cityComparisonChart');
-  const listEl = document.getElementById('cityComparisonList');
-  const emptyEl = document.getElementById('cityComparisonEmpty');
-  if (!canvas || !listEl || !emptyEl) return;
-
-  const rows = Array.isArray(comparison) ? comparison : [];
-  canvas.hidden = rows.length === 0;
-  listEl.hidden = rows.length === 0;
-  emptyEl.hidden = rows.length > 0;
-
-  if (rows.length === 0) {
-    if (cityComparisonChart) {
-      cityComparisonChart.destroy();
-      cityComparisonChart = null;
-    }
-    listEl.replaceChildren();
-    return;
-  }
-
-  const chartRows = rows.slice(0, 12);
-  const labels = chartRows.map((r) => r.city_name || r.city_id);
-  const counts = chartRows.map((r) => Number(r.total_incidents) || 0);
-  const bgColors = chartRows.map((r) => (r.city_id === analyticsCityId ? '#1e40af' : '#94a3b8'));
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  const selectAnalyticsCity = (cityId) => {
-    if (!cityId) return;
-    loadTrendsData(cityId);
-  };
-
-  if (cityComparisonChart) {
-    cityComparisonChart.data.labels = labels;
-    cityComparisonChart.data.datasets[0].data = counts;
-    cityComparisonChart.data.datasets[0].backgroundColor = bgColors;
-    cityComparisonChart.options.onClick = (_event, elements) => {
-      if (!elements || elements.length === 0) return;
-      const clickedRow = chartRows[elements[0].index];
-      if (clickedRow) selectAnalyticsCity(clickedRow.city_id);
-    };
-    cityComparisonChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
-    cityComparisonChart.update(prefersReducedMotion ? 'none' : undefined);
-  } else {
-    cityComparisonChart = new Chart(canvas.getContext('2d'), {
-      type: 'bar',
-      data: {
-        labels,
-        datasets: [{
-          label: 'Số sự cố hiện tại',
-          data: counts,
-          backgroundColor: bgColors,
-          borderRadius: 6
-        }]
-      },
-      options: {
-        indexAxis: 'y',
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: prefersReducedMotion ? false : { duration: 400 },
-        onClick(_event, elements) {
-          if (!elements || elements.length === 0) return;
-          const clickedRow = chartRows[elements[0].index];
-          if (clickedRow) selectAnalyticsCity(clickedRow.city_id);
-        },
-        plugins: { legend: { display: false } },
-        scales: {
-          x: { beginAtZero: true },
-          y: { grid: { display: false }, ticks: { font: { size: 11 } } }
-        }
-      }
-    });
-  }
-
-  listEl.replaceChildren();
-  rows.forEach((row) => {
-    const li = document.createElement('li');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'comparison-row-btn';
-    btn.setAttribute('aria-current', String(row.city_id === analyticsCityId));
-
-    const left = document.createElement('div');
-    left.style.minWidth = '0';
-    const title = document.createElement('div');
-    title.className = 'comparison-city';
-    title.textContent = row.city_name || row.city_id;
-    const meta = document.createElement('div');
-    meta.className = 'comparison-meta';
-    meta.textContent = `Trễ TB ${formatNumber(row.avg_delay_minutes || 0, 1)} phút · ${formatNumber(row.total_length_km || 0, 1)} km`;
-    left.append(title, meta);
-
-    const badge = document.createElement('span');
-    badge.className = 'comparison-count';
-    badge.textContent = `${formatNumber(row.total_incidents || 0, 0)} sự cố`;
-
-    btn.append(left, badge);
-    btn.addEventListener('click', () => selectAnalyticsCity(row.city_id));
-    li.appendChild(btn);
-    listEl.appendChild(li);
-  });
-}
-
-function renderSeverityChart(breakdown) {
-  const canvas = document.getElementById('severityChart');
-  const emptyEl = document.getElementById('severityEmpty');
-  if (!canvas || !emptyEl) return;
-
-  const rows = Array.isArray(breakdown) ? breakdown : [];
-  const hasAny = rows.some((r) => Number(r.incident_count) > 0);
-  canvas.hidden = !hasAny;
-  emptyEl.hidden = hasAny;
-
-  if (!hasAny) {
-    if (severityChart) {
-      severityChart.destroy();
-      severityChart = null;
-    }
-    return;
-  }
-
-  const labels = rows.map((r) => r.label || r.severity);
-  const counts = rows.map((r) => Number(r.incident_count) || 0);
-  const colors = rows.map((r) => safeColor(r.color_hex));
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  if (severityChart) {
-    severityChart.data.labels = labels;
-    severityChart.data.datasets[0].data = counts;
-    severityChart.data.datasets[0].backgroundColor = colors;
-    severityChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
-    severityChart.update(prefersReducedMotion ? 'none' : undefined);
-    return;
-  }
-
-  severityChart = new Chart(canvas.getContext('2d'), {
-    type: 'bar',
-    data: {
-      labels,
-      datasets: [{
-        label: 'Số sự cố',
-        data: counts,
-        backgroundColor: colors,
-        borderRadius: 8
-      }]
-    },
-    options: {
-      indexAxis: 'y',
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: prefersReducedMotion ? false : { duration: 400 },
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { beginAtZero: true, ticks: { precision: 0 } },
-        y: { grid: { display: false }, ticks: { font: { size: 11.5 } } }
-      }
-    }
-  });
-}
-
-function renderTopRoadsChart(topRoads) {
-  const canvas = document.getElementById('topRoadsChart');
-  const emptyEl = document.getElementById('topRoadsEmpty');
-  if (!canvas || !emptyEl) return;
-
-  const rows = Array.isArray(topRoads) ? topRoads : [];
-  canvas.hidden = rows.length === 0;
-  emptyEl.hidden = rows.length > 0;
-
-  if (rows.length === 0) {
-    if (topRoadsChart) {
-      topRoadsChart.destroy();
-      topRoadsChart = null;
-    }
-    return;
-  }
-
-  const maxLabelLen = window.innerWidth <= 560 ? 18 : 28;
-  const labels = rows.map((r) => {
-    const road = cleanRoadName(r.road_from) || cleanRoadName(r.road_to) || 'Tuyến đường chưa rõ';
-    const prefix = analyticsCityId === 'ALL' && r.city_name ? `${r.city_name}: ` : '';
-    const full = `${prefix}${road}`;
-    return full.length > maxLabelLen ? `${full.slice(0, maxLabelLen)}…` : full;
-  });
-  const delays = rows.map((r) => Number(r.delay_minutes) || 0);
-  const colors = rows.map((r) => safeColor(r.color_hex));
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  const tooltipCallbacks = {
-    title(items) {
-      const idx = items?.[0]?.dataIndex ?? 0;
-      const r = rows[idx] || {};
-      const fromName = cleanRoadName(r.road_from) || 'Không rõ';
-      const toName = cleanRoadName(r.road_to);
-      const cityPrefix = r.city_name ? `[${r.city_name}] ` : '';
-      return `${cityPrefix}${fromName}${toName ? ` → ${toName}` : ''}`;
-    },
-    label(context) {
-      const r = rows[context.dataIndex] || {};
-      const typeVi = localizeIncidentType(r.type_label) || 'Sự cố';
-      return `Trễ ${formatNumber(r.delay_minutes || 0, 1)} phút · ${formatNumber(r.length_km || 0, 2)} km (${typeVi})`;
-    }
-  };
-
-  if (topRoadsChart) {
-    topRoadsChart.data.labels = labels;
-    topRoadsChart.data.datasets[0].data = delays;
-    topRoadsChart.data.datasets[0].backgroundColor = colors;
-    topRoadsChart.options.plugins.tooltip.callbacks = tooltipCallbacks;
-    topRoadsChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
-    topRoadsChart.update(prefersReducedMotion ? 'none' : undefined);
-    return;
-  }
-
-  topRoadsChart = new Chart(canvas.getContext('2d'), {
-    type: 'bar',
-    data: {
-      labels,
-      datasets: [{
-        label: 'Thời gian trễ (phút)',
-        data: delays,
-        backgroundColor: colors,
-        borderRadius: 8
-      }]
-    },
-    options: {
-      indexAxis: 'y',
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: prefersReducedMotion ? false : { duration: 400 },
-      plugins: {
-        legend: { display: false },
-        tooltip: { callbacks: tooltipCallbacks }
-      },
-      scales: {
-        x: { beginAtZero: true, title: { display: true, text: 'Phút trễ' } },
-        y: { grid: { display: false }, ticks: { font: { size: 11 } } }
-      }
-    }
-  });
 }

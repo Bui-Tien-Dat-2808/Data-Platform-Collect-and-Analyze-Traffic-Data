@@ -38,7 +38,11 @@ jobs:
         run: python -m pytest -q tests/
 
       - name: Check frontend JavaScript syntax
-        run: node --check web/static/app.js
+        run: |
+          node --check web/static/app.js
+          for f in web/static/js/*.js; do
+            node --check "$f"
+          done
 
       - name: Parse dbt models and schema tests
         run: dbt parse --profiles-dir dbt --project-dir dbt
