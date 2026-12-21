@@ -72,9 +72,10 @@ flowchart LR
 - **OpenWeatherMap 2.5 Weather & ML Congestion Forecasting ([`collector/weather_collector.py`](collector/weather_collector.py), [`ml/train_and_forecast.py`](ml/train_and_forecast.py)):**
   - **63-Province Weather Ingestion:** Fetches current weather across all 63 provinces (paced under OpenWeatherMap's `60 calls/min`, `1M calls/month` free tier) + 3-hour forecasts (`/forecast?cnt=2`), stored in `stg_weather_observations` and [`dbt/models/fact_weather_hourly.sql`](dbt/models/fact_weather_hourly.sql), plus a 30-minute on-demand weather cache (`WEATHER_CACHE_TTL_MINUTES=30`) in [`web/on_demand.py`](web/on_demand.py).
   - **Feature Mart & ML Engine:** [`dbt/models/mart_traffic_weather_features.sql`](dbt/models/mart_traffic_weather_features.sql) combines hourly incidents with cyclical time, lag/rolling traffic, and rain/visibility features. [`ml/train_and_forecast.py`](ml/train_and_forecast.py) trains `HistGradientBoostingRegressor` (`TimeSeriesSplit`) daily at `>= 03:00 VN` (with automatic `baseline_weather_weighted` Cold-Start fallback when `< 48` hourly rows) and writes `+1h..+3h` predictions to `pred_traffic_forecast` so Render Web App stays slim without installing `scikit-learn`.
-- **Streamlined 3-KPI GIS Dashboard & 2×2 Analytics ([`web/server.py`](web/server.py), [`web/static/app.js`](web/static/app.js)):**
-  - **Live Map Tab:** Clean full-bleed Map4D view (without map control clutter), compact `#mapWeatherChip` weather badge, 3 balanced KPI cards, Vietnamese-localized incident categories & severity badges, polyline-anchored focus pulse & popup (`getFeatureAnchorPoint`), preserved Top list ranking, nationwide zoom-out overlays, and stay-in-place background/Escape unfocus.
-  - **Analytics Tab (`Xu hướng 24h & So sánh`):** MTTC Incident Lifecycle summary strip (`#lifecycleSummaryBar`) + **2×2 4-chart grid** including a dashed purple ML forecast line (`+1h..+3h`) & weather impact banner on the 24h Smooth Gradient Area Chart, Multi-City Comparison Bar Chart & Interactive Drilldown List, 6-Tier Severity Breakdown, and Top 5 Most Congested Roads.
+- **Streamlined 3-Tab GIS Dashboard ([`web/server.py`](web/server.py), [`web/static/app.js`](web/static/app.js)):**
+  - **Live Map Tab (`Bản đồ trực tiếp`):** Clean full-bleed Map4D view (without map control clutter), rich inline OpenWeatherMap detail strip (`#mapWeatherChip`: temp, feels-like, humidity, rain 1h, wind, visibility + pressure/clouds/3h forecast tooltip) alongside right-aligned hotspot, 3 balanced KPI cards, Vietnamese-localized incident categories & severity badges, polyline-anchored focus pulse & popup (`getFeatureAnchorPoint`), preserved Top list ranking, nationwide zoom-out overlays, and stay-in-place background/Escape unfocus.
+  - **Analytics Tab (`Xu hướng 24h & So sánh`):** MTTC Incident Lifecycle summary strip (`#lifecycleSummaryBar`) + **2×2 4-chart grid**: pure 24h observed Smooth Gradient Area & Delay Chart (`#hourlyTrendChart`), Multi-City Comparison Bar Chart & Interactive Drilldown List, 6-Tier Severity Breakdown, and Top 5 Most Congested Roads.
+  - **ML Forecast Tab (`Dự báo ùn tắc ML`):** Dedicated forecasting workspace featuring weather context + 3h outlook (`#forecastWeatherBar`), `+1h`/`+2h`/`+3h` horizon cards (`#forecastCardsGrid`), mixed `0h → +3h` Bar + Line chart (`#mlForecastChart`), 5-driver impact breakdown (`#mlImpactChart`), and live weather-weighted fallback across all 63 provinces.
 - **Quota, Jitter & Pool Resilience:**
   - **Day/Night Adaptive Quota:** Incidents every 5m day / 30m night + Flow every 15m day / 30m night = **`1,746` TomTom req/day** (under the `2,500 req/day` free limit, reserving headroom for Tier-2 on-demand lookups); Weather runs every 30m day / 60m night via `OPENWEATHER_API_KEY` (0 impact on TomTom quota).
   - **Jitter-Proof Cloud Scheduling:** [`scripts/run_cloud_pipeline.py`](scripts/run_cloud_pipeline.py) uses Tier-1 PostgreSQL watermarks (`pipeline_maintenance_log`) so GitHub Actions cron jitter never skips 15-minute Flow runs, 30-minute Weather/ML runs, or daily `prune_old_snapshots.py` / ML retrain jobs.
@@ -93,7 +94,7 @@ flowchart LR
 | `/api/cities` | `GET` | Returns all 63 Vietnamese provinces grouped with `region` and `tier` |
 | `/api/dashboard` | `GET` | Composite payload (`kpi`, `incidents`, `map_incidents`, `distribution`) with single `ensure_city_fresh()` |
 | `/api/trends` | `GET` | 24h deduplicated hourly series, multi-city comparison, 6-tier severity breakdown, top 5 roads & MTTC lifecycle summary |
-| `/api/weather-forecast` | `GET` | Returns current weather (`stg_weather_observations`, 30m on-demand cache) & `+1h..+3h` ML congestion forecast (`pred_traffic_forecast`) |
+| `/api/weather-forecast` | `GET` | Returns current weather (`pressure_hpa`, `clouds_pct`, 30m on-demand cache) & `+1h..+3h` ML forecast (`current`, `points`, `model_info`, `factors`, with live weather-weighted fallback across 63 provinces) |
 | `/api/incidents`, `/api/kpi`, `/api/distribution` | `GET` | Granular per-city / `ALL` endpoints (backward-compatible) |
 
 ---
@@ -180,7 +181,7 @@ docker compose --env-file .env -f docker/docker-compose.yml up -d --build
 
 | Service | Local URL | Purpose |
 | :--- | :--- | :--- |
-| **Web GIS Dashboard** | `http://localhost:8000` | Map4D real-time traffic map, 3 KPIs & 2×2 Analytics |
+| **Web GIS Dashboard** | `http://localhost:8000` | Map4D real-time traffic map, 3 KPIs, 2×2 Analytics & ML Forecast |
 | **Apache Airflow UI** | `http://localhost:8080` | DAG `traffic_data_platform_pipeline` monitoring |
 | **RustFS S3 Console** | `http://localhost:9001` | Inspect `lakehouse-bronze` & `lakehouse-silver` |
 | **RustFS S3 API** | `http://localhost:9000` | S3-compatible endpoint (`/health/ready`) |

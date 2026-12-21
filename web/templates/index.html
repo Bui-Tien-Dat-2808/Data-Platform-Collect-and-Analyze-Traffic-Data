@@ -201,29 +201,35 @@
       color: #fff;
       box-shadow: 0 2px 6px rgb(30 64 175 / 22%);
     }
-    .map-heading-copy { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-    .map-heading-title { display: flex; min-width: 0; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 7px; }
+    .map-heading-copy { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; }
+    .map-heading-title { display: flex; min-width: 0; flex: 1 1 320px; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
     .map-city { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
     .weather-chip {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 5px;
-      min-height: 24px;
-      padding: 2px 9px;
+      gap: 4px 8px;
+      min-height: 26px;
+      max-width: 100%;
+      padding: 3px 10px;
       border: 1px solid #cbd5e1;
-      border-radius: 999px;
+      border-radius: 10px;
       background: #f8fafc;
       color: #1e293b;
       font-size: 11.5px;
       font-weight: 650;
-      white-space: nowrap;
+      line-height: 1.3;
     }
     .weather-chip[hidden] { display: none !important; }
+    .weather-chip-main { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; white-space: nowrap; }
     .weather-chip-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+    .weather-chip-metrics { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: #475569; font-weight: 600; }
+    .weather-metric { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; font-size: 11px; }
+    .weather-metric.is-rain-alert { color: #1d4ed8; font-weight: 750; }
     .weather-chip.is-rain { border-color: #93c5fd; background: #eff6ff; color: #1e40af; }
     .weather-chip.is-storm { border-color: #c4b5fd; background: #f5f3ff; color: #5b21b6; }
     .weather-chip.is-hot { border-color: #fdba74; background: #fff7ed; color: #9a3412; }
-    .map-hotspot { min-width: 0; flex: 1 1 240px; max-width: none; padding-left: 14px; border-left: 1px solid var(--line); color: var(--danger); text-align: left; }
+    .map-hotspot { margin-left: auto; min-width: 0; flex: 0 1 320px; max-width: 340px; padding-left: 14px; border-left: 1px solid var(--line); color: var(--danger); text-align: right; }
     .hotspot-label { display: block; color: var(--subtle); font-size: 11px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
     .hotspot-value { display: block; margin-top: 2px; font-size: 12px; font-weight: 700; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
 
@@ -698,7 +704,7 @@
       .panel-heading p { margin-top: 2px; font-size: 11px; }
       .map-actions .button { min-height: 36px; padding: 0 10px; font-size: 12px; }
       .map-heading-copy { gap: 8px; }
-      .map-hotspot { max-width: none; padding-left: 12px; }
+      .map-hotspot { margin-left: auto; flex: 0 1 320px; max-width: 340px; padding-left: 12px; text-align: right; }
       .hotspot-label { font-size: 9px; }
       .hotspot-value { max-width: none; font-size: 11.5px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
       #map { min-height: 0; }
@@ -796,7 +802,7 @@
       min-width: 0;
       flex: 1;
     }
-    .analytics-shell[hidden], .analytics-grid[hidden], .content-grid[hidden] { display: none !important; }
+    .analytics-shell[hidden], .analytics-grid[hidden], .forecast-shell[hidden], .content-grid[hidden] { display: none !important; }
     .analytics-card { display: flex; min-height: 0; flex-direction: column; }
     .analytics-card .panel-heading { min-height: 52px; padding: 8px 14px; }
     .analytics-body { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 8px; padding: 10px 14px 12px; }
@@ -807,22 +813,79 @@
       font-size: 11.5px;
       font-weight: 700;
     }
-    .forecast-banner {
+    .forecast-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+      min-width: 0;
+      flex: 1;
+    }
+    .forecast-header-card { padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+    .forecast-header-top { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
+    .forecast-title { margin: 0; font-size: 16px; font-weight: 750; color: var(--ink); }
+    .forecast-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .forecast-model-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border: 1px solid #ddd6fe;
+      border-radius: 999px;
+      background: #faf5ff;
+      color: #5b21b6;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .forecast-weather-bar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      justify-content: space-between;
-      gap: 6px 10px;
-      padding: 6px 10px;
-      border: 1px solid #ddd6fe;
+      gap: 6px 12px;
+      padding: 7px 10px;
+      border: 1px solid var(--line);
       border-radius: 10px;
-      background: #faf5ff;
+      background: var(--surface-muted);
       font-size: 11.5px;
-      line-height: 1.35;
+      color: #334155;
     }
-    .forecast-banner[hidden] { display: none !important; }
-    .forecast-banner-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
-    .forecast-tag { font-weight: 750; color: #5b21b6; white-space: nowrap; }
+    .forecast-weather-bar[hidden] { display: none !important; }
+    .forecast-weather-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-weight: 600; }
+    .forecast-weather-item.is-highlight { color: var(--brand); font-weight: 700; }
+    .forecast-cards-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      min-width: 0;
+    }
+    .forecast-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 11px 14px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+    .forecast-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .forecast-horizon { font-size: 12px; font-weight: 750; color: var(--brand); }
+    .forecast-time { font-size: 11.5px; font-weight: 650; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .forecast-card-metrics { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; }
+    .fc-metric { display: inline-flex; align-items: baseline; gap: 4px; }
+    .fc-metric-val { font-size: 20px; font-weight: 750; color: var(--ink); font-variant-numeric: tabular-nums; }
+    .fc-metric-unit { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+    .forecast-card-note { display: flex; align-items: flex-start; gap: 5px; margin: 0; font-size: 11.5px; color: #475569; line-height: 1.35; }
+    .forecast-charts-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      min-height: 220px;
+      min-width: 0;
+      flex: 1;
+    }
     .forecast-risk {
       display: inline-flex;
       align-items: center;
@@ -879,6 +942,15 @@
       .comparison-chart-wrap { min-height: 210px; height: 220px; }
       .comparison-list { max-height: 190px; }
       .lifecycle-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .forecast-cards-grid { grid-template-columns: minmax(0, 1fr); }
+      .forecast-charts-grid { grid-template-columns: minmax(0, 1fr); flex: none; }
+      .forecast-header-top { flex-direction: column; align-items: flex-start; }
+    }
+
+    @media (max-width: 640px) {
+      .map-hotspot { margin-left: 0; flex: 0 0 auto; width: 100%; max-width: 100%; text-align: left; border-left: 0; padding-left: 0; }
+      .view-tabs { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; }
+      .view-tab { min-width: 0; padding: 0 6px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
     }
 
     @media (max-width: 480px) {
@@ -928,6 +1000,7 @@
       <div class="view-tabs" role="tablist" aria-label="Chế độ hiển thị">
         <button id="tabLiveMap" class="view-tab" type="button" role="tab" aria-selected="true" aria-controls="liveMapView">Bản đồ trực tiếp</button>
         <button id="tabAnalytics" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="analyticsView">Xu hướng 24h &amp; So sánh</button>
+        <button id="tabForecast" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="forecastView">Dự báo ùn tắc ML</button>
       </div>
     </div>
   </header>
@@ -971,8 +1044,11 @@
               <h3 id="mapHeading">Bản đồ giao thông</h3>
               <span id="mapCityName" class="map-city"></span>
               <span id="mapWeatherChip" class="weather-chip" hidden aria-live="polite">
-                <span id="mapWeatherIcon" class="weather-chip-icon" aria-hidden="true"></span>
-                <span id="mapWeatherText"></span>
+                <span class="weather-chip-main">
+                  <span id="mapWeatherIcon" class="weather-chip-icon" aria-hidden="true"></span>
+                  <span id="mapWeatherText"></span>
+                </span>
+                <span id="mapWeatherMetrics" class="weather-chip-metrics"></span>
               </span>
             </div>
             <div class="map-hotspot">
@@ -1087,14 +1163,6 @@
           <button id="btnAnalyticsAll" class="button button-secondary analytics-chip" type="button" hidden>← Xem Toàn quốc</button>
         </div>
         <div class="analytics-body">
-          <div id="mlForecastBanner" class="forecast-banner" hidden aria-live="polite">
-            <div class="forecast-banner-main">
-              <span class="forecast-tag">Dự báo +1h..+3h</span>
-              <span id="mlForecastRisk" class="forecast-risk">--</span>
-              <span id="mlForecastNote" class="forecast-note"></span>
-            </div>
-            <span id="mlForecastModel" class="forecast-model"></span>
-          </div>
           <div class="trend-chart-wrap">
             <canvas id="hourlyTrendChart" role="img" aria-label="Biểu đồ xu hướng ùn tắc 24 giờ qua"></canvas>
             <div id="hourlyTrendEmpty" class="analytics-empty" hidden>Chưa có dữ liệu tổng hợp theo giờ cho thành phố này.</div>
@@ -1131,14 +1199,6 @@
           </div>
         </div>
         <div class="analytics-body">
-          <div id="mlForecastBanner" class="forecast-banner" hidden aria-live="polite">
-            <div class="forecast-banner-main">
-              <span class="forecast-tag">Dự báo +1h..+3h</span>
-              <span id="mlForecastRisk" class="forecast-risk">--</span>
-              <span id="mlForecastNote" class="forecast-note"></span>
-            </div>
-            <span id="mlForecastModel" class="forecast-model"></span>
-          </div>
           <div class="trend-chart-wrap">
             <canvas id="severityChart" role="img" aria-label="Biểu đồ phân bố mức độ nghiêm trọng"></canvas>
             <div id="severityEmpty" class="analytics-empty" hidden>Chưa có dữ liệu mức độ nghiêm trọng.</div>
@@ -1157,14 +1217,6 @@
           </div>
         </div>
         <div class="analytics-body">
-          <div id="mlForecastBanner" class="forecast-banner" hidden aria-live="polite">
-            <div class="forecast-banner-main">
-              <span class="forecast-tag">Dự báo +1h..+3h</span>
-              <span id="mlForecastRisk" class="forecast-risk">--</span>
-              <span id="mlForecastNote" class="forecast-note"></span>
-            </div>
-            <span id="mlForecastModel" class="forecast-model"></span>
-          </div>
           <div class="trend-chart-wrap">
             <canvas id="topRoadsChart" role="img" aria-label="Biểu đồ top 5 tuyến đường ùn tắc nhất"></canvas>
             <div id="topRoadsEmpty" class="analytics-empty" hidden>Chưa có dữ liệu tuyến đường ùn tắc.</div>
@@ -1173,9 +1225,60 @@
       </section>
       </div>
     </section>
+
+    <section id="forecastView" class="forecast-shell" hidden aria-label="Dự báo ùn tắc giao thông bằng Machine Learning">
+      <section class="panel forecast-header-card" aria-labelledby="forecastHeading">
+        <div class="forecast-header-top">
+          <div class="map-heading-title">
+            <h2 id="forecastHeading" class="forecast-title">Dự báo ùn tắc ML</h2>
+            <span id="forecastCityName" class="map-city"></span>
+            <button id="btnForecastAll" class="button button-secondary analytics-chip" type="button" hidden>← Xem Toàn quốc</button>
+          </div>
+          <div class="forecast-badges">
+            <span id="forecastModelBadge" class="forecast-model-badge">Baseline thời tiết</span>
+            <span id="forecastOverallRisk" class="forecast-risk">--</span>
+          </div>
+        </div>
+        <div id="forecastWeatherBar" class="forecast-weather-bar" hidden aria-label="Bối cảnh thời tiết hiện tại và dự báo 3 giờ tới"></div>
+      </section>
+
+      <section id="forecastCardsGrid" class="forecast-cards-grid" aria-label="Dự báo chi tiết cho +1 giờ, +2 giờ, +3 giờ"></section>
+
+      <div class="forecast-charts-grid">
+        <section class="panel analytics-card" aria-labelledby="mlForecastChartHeading">
+          <div class="panel-heading">
+            <div>
+              <h3 id="mlForecastChartHeading">Diễn biến dự báo Hiện tại → +3 giờ</h3>
+              <p>Số điểm ùn tắc dự kiến (cột) và độ trễ trung bình (đường).</p>
+            </div>
+          </div>
+          <div class="analytics-body">
+            <div class="trend-chart-wrap">
+              <canvas id="mlForecastChart" role="img" aria-label="Biểu đồ dự báo số sự cố và độ trễ từ hiện tại đến 3 giờ tới"></canvas>
+              <div id="mlForecastChartEmpty" class="analytics-empty" hidden>Chưa có dữ liệu dự báo cho khu vực này.</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel analytics-card" aria-labelledby="mlImpactChartHeading">
+          <div class="panel-heading">
+            <div>
+              <h3 id="mlImpactChartHeading">Các yếu tố tác động chính (0–100)</h3>
+              <p>Mức độ ảnh hưởng từ khung giờ, thời tiết và mật độ giao thông hiện tại.</p>
+            </div>
+          </div>
+          <div class="analytics-body">
+            <div class="trend-chart-wrap">
+              <canvas id="mlImpactChart" role="img" aria-label="Biểu đồ mức độ tác động của 5 yếu tố dự báo"></canvas>
+              <div id="mlImpactChartEmpty" class="analytics-empty" hidden>Chưa có dữ liệu phân tích yếu tố tác động.</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
   </main>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-  <script type="module" src="/static/app.js?v=8.8"></script>
+  <script type="module" src="/static/app.js?v=8.9"></script>
 </body>
 </html>
