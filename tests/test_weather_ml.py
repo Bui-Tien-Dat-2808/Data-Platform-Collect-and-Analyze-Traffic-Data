@@ -2,13 +2,15 @@ import json
 import math
 import os
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pandas as pd
 
 from collector import weather_collector
 from ml import train_and_forecast
+from spark.jobs import prune_old_snapshots
 from web import on_demand
 
 
@@ -70,6 +72,22 @@ class WeatherCollectorTests(unittest.TestCase):
         self.assertEqual(content_type, "application/json")
         self.assertRegex(key, r"^openweather/\d{4}/\d{2}/\d{2}/weather_batch_\d{8}_\d{6}\.json$")
         self.assertEqual(len(raw_batch), 3)
+
+    def test_request_with_retry_consecutive_429_raises_explicit_429_error(self):
+        resp_429 = MagicMock(status_code=429)
+        with patch("collector.weather_collector.requests.get", return_value=resp_429), \
+                patch("collector.weather_collector.time.sleep") as mock_sleep:
+            with self.assertRaises(RuntimeError) as ctx:
+                weather_collector._request_with_retry(
+                    "https://api.openweathermap.org/data/2.5/weather",
+                    {"lat": 21.0, "lon": 105.8},
+                    limiter=None,
+                    max_retries=2,
+                )
+
+        self.assertIn("429", str(ctx.exception))
+        self.assertNotIn(": None", str(ctx.exception))
+        self.assertEqual(mock_sleep.call_count, 2)
 
 
 class MLForecastTests(unittest.TestCase):
@@ -136,6 +154,161 @@ class MLForecastTests(unittest.TestCase):
         self.assertTrue(all(f["model_type"] == "HistGradientBoostingRegressor" for f in forecasts))
         self.assertIn("15%", forecasts[0]["weather_impact_note"])
         self.assertIn(forecasts[0]["risk_level"], {"Thấp", "Trung bình", "Cao", "Rất cao"})
+
+    def test_multicity_grouped_training_with_nan_weather_and_target_drop(self):
+        rows = []
+        base_dt = date(2026, 12, 18)
+        for slot in range(30):
+            d = base_dt + timedelta(days=slot // 24)
+            h = slot % 24
+            for cid, scale in (("HAN", 180.0), ("SGN", 290.0), ("DAD", 25.0)):
+                rows.append({
+                    "city_id": cid,
+                    "date_key": d,
+                    "hour_key": h,
+                    "hour_sin": math.sin(2.0 * math.pi * h / 24.0),
+                    "hour_cos": math.cos(2.0 * math.pi * h / 24.0),
+                    "day_of_week": float((d.weekday() + 1) % 7),
+                    "is_weekend": 0.0,
+                    "is_rush_hour": 1.0 if (7 <= h <= 9 or 17 <= h <= 19) else 0.0,
+                    "lag_1h_incidents": scale,
+                    "lag_1h_delay": 4.0,
+                    "rolling_3h_incidents": scale,
+                    "rain_1h_mm": np.nan if slot < 10 else 2.5,
+                    "is_raining": 0.0 if slot < 10 else 1.0,
+                    "heavy_rain": 0.0,
+                    "visibility_km": np.nan if slot < 10 else 8.0,
+                    "temp_c": np.nan if slot < 10 else 27.0,
+                    "humidity_pct": np.nan if slot < 10 else 82.0,
+                    "total_incidents": scale + (h % 5),
+                    "avg_delay_minutes": 4.0,
+                })
+        # Should be dropped cleanly without crashing training
+        rows.append({**rows[0], "total_incidents": np.nan})
+
+        bundle = train_and_forecast.train_ml_bundle(pd.DataFrame(rows))
+        self.assertEqual(bundle["training_rows"], 90)
+        self.assertEqual(set(bundle["city_mapping"]), {"HAN", "SGN", "DAD"})
+        self.assertLess(bundle["mae_incidents"], 15.0)
+
+        forecasts = train_and_forecast.generate_forecasts(
+            {
+                "HAN": {"lag_1h_incidents": 180.0, "lag_1h_delay": 4.0, "rolling_3h_incidents": 180.0},
+                "DAD": {"lag_1h_incidents": 25.0, "lag_1h_delay": 2.5, "rolling_3h_incidents": 25.0},
+                "HPH": {"lag_1h_incidents": 12.0, "lag_1h_delay": 2.0, "rolling_3h_incidents": 12.0},
+            },
+            weather_by_city={},
+            bundle=bundle,
+        )
+        han_pred = next(f["predicted_incidents"] for f in forecasts if f["city_id"] == "HAN")
+        dad_pred = next(f["predicted_incidents"] for f in forecasts if f["city_id"] == "DAD")
+        self.assertGreater(han_pred, dad_pred * 3)
+
+    def test_forecast_mode_skips_duplicate_metrics_when_s3_misses_and_metrics_exist(self):
+        fake_df = pd.DataFrame([
+            {
+                "city_id": "HAN",
+                "date_key": date(2026, 12, 18) + timedelta(days=i // 24),
+                "hour_key": i % 24,
+                "hour_sin": math.sin(2.0 * math.pi * (i % 24) / 24.0),
+                "hour_cos": math.cos(2.0 * math.pi * (i % 24) / 24.0),
+                "day_of_week": 1.0,
+                "is_weekend": 0.0,
+                "is_rush_hour": 0.0,
+                "lag_1h_incidents": 50.0,
+                "lag_1h_delay": 3.0,
+                "rolling_3h_incidents": 50.0,
+                "rain_1h_mm": np.nan,
+                "is_raining": 0.0,
+                "heavy_rain": 0.0,
+                "visibility_km": np.nan,
+                "temp_c": np.nan,
+                "humidity_pct": np.nan,
+                "total_incidents": 50.0 + (i % 4),
+                "avg_delay_minutes": 3.0,
+            }
+            for i in range(48)
+        ])
+        mock_cur = MagicMock()
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        with patch.object(train_and_forecast, "connect_postgres", return_value=mock_conn), \
+                patch.object(train_and_forecast, "_load_training_dataframe", return_value=fake_df), \
+                patch.object(train_and_forecast, "_load_latest_weather_by_city", return_value={}), \
+                patch.object(
+                    train_and_forecast,
+                    "_load_target_cities_and_baselines",
+                    return_value={"HAN": {"lag_1h_incidents": 50.0, "lag_1h_delay": 3.0, "rolling_3h_incidents": 50.0}},
+                ), \
+                patch.object(train_and_forecast, "_try_load_model_from_s3", return_value=None), \
+                patch.object(train_and_forecast, "_ml_metrics_table_empty", return_value=False), \
+                patch.object(train_and_forecast, "_try_save_model_to_s3") as mock_s3_save, \
+                patch("ml.train_and_forecast.execute_values") as mock_exec_values:
+            summary = train_and_forecast.run_train_and_forecast(mode="forecast", dry_run=False)
+
+        self.assertEqual(summary["model_type"], "HistGradientBoostingRegressor")
+        self.assertEqual(summary["forecast_count"], 3)
+        mock_s3_save.assert_not_called()
+        mock_exec_values.assert_called_once()
+        executed_sql = "\n".join(str(c.args[0]) for c in mock_cur.execute.call_args_list)
+        self.assertNotIn("INSERT INTO ml_model_metrics", executed_sql)
+
+
+class S3SilverRetentionTests(unittest.TestCase):
+    def test_prune_s3_silver_dry_run_and_delete_filters_expired_keys(self):
+        pages_incidents = [
+            {
+                "Contents": [
+                    {"Key": "incidents/dt=2026-10-01/incidents_2026-10-01.parquet"},
+                    {"Key": "incidents/dt=2026-12-20/incidents_2026-12-20.parquet"},
+                ]
+            }
+        ]
+        pages_flow = [
+            {
+                "Contents": [
+                    {
+                        "Key": "traffic_flow/corridor_id=CR1/old.parquet",
+                        "LastModified": datetime(2026, 10, 1, tzinfo=timezone.utc),
+                    },
+                    {
+                        "Key": "traffic_flow/corridor_id=CR1/recent.parquet",
+                        "LastModified": datetime.now(timezone.utc),
+                    },
+                ]
+            }
+        ]
+        fake_s3 = MagicMock()
+        fake_s3.get_paginator.return_value.paginate.side_effect = [
+            pages_incidents,
+            pages_flow,
+            pages_incidents,
+            pages_flow,
+        ]
+
+        with patch("config.storage.get_s3_config", return_value={"bucket_silver": "lakehouse-silver"}), \
+                patch("config.storage.get_s3_client", return_value=fake_s3):
+            dry_counts = prune_old_snapshots.prune_s3_silver_partitions(retention_days=30, dry_run=True)
+            fake_s3.delete_objects.assert_not_called()
+
+            deleted_counts = prune_old_snapshots.prune_s3_silver_partitions(retention_days=30, dry_run=False)
+
+        self.assertEqual(dry_counts, {"incidents/": 1, "traffic_flow/": 1})
+        self.assertEqual(deleted_counts, {"incidents/": 1, "traffic_flow/": 1})
+        self.assertEqual(fake_s3.delete_objects.call_count, 2)
+        deleted_keys = [
+            obj["Key"]
+            for call in fake_s3.delete_objects.call_args_list
+            for obj in call.kwargs["Delete"]["Objects"]
+        ]
+        self.assertEqual(
+            deleted_keys,
+            [
+                "incidents/dt=2026-10-01/incidents_2026-10-01.parquet",
+                "traffic_flow/corridor_id=CR1/old.parquet",
+            ],
+        )
 
 
 class OnDemandWeatherCacheTests(unittest.TestCase):

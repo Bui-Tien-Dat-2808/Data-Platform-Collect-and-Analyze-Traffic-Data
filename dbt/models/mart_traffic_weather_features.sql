@@ -55,13 +55,13 @@ joined AS (
             )::DOUBLE PRECISION,
             t.total_incidents::DOUBLE PRECISION
         ) AS rolling_3h_incidents,
-        COALESCE(w.rain_1h_mm, 0.0)::DOUBLE PRECISION AS rain_1h_mm,
-        (COALESCE(w.rain_1h_mm, 0.0) > 0.1) AS is_raining,
-        (COALESCE(w.rain_1h_mm, 0.0) >= 5.0) AS heavy_rain,
-        COALESCE(w.visibility_km, 10.0)::DOUBLE PRECISION AS visibility_km,
-        COALESCE(w.temp_c, 27.0)::DOUBLE PRECISION AS temp_c,
-        COALESCE(w.humidity_pct, 75.0)::DOUBLE PRECISION AS humidity_pct,
-        COALESCE(w.forecast_rain_3h_mm, 0.0)::DOUBLE PRECISION AS forecast_rain_3h_mm,
+        w.rain_1h_mm::DOUBLE PRECISION AS rain_1h_mm,
+        COALESCE(w.rain_1h_mm > 0.1, FALSE) AS is_raining,
+        COALESCE(w.rain_1h_mm >= 5.0, FALSE) AS heavy_rain,
+        w.visibility_km::DOUBLE PRECISION AS visibility_km,
+        w.temp_c::DOUBLE PRECISION AS temp_c,
+        w.humidity_pct::DOUBLE PRECISION AS humidity_pct,
+        w.forecast_rain_3h_mm::DOUBLE PRECISION AS forecast_rain_3h_mm,
         t.total_incidents,
         COALESCE(t.avg_delay_minutes, 0.0)::DOUBLE PRECISION AS avg_delay_minutes
     FROM traffic_hourly t

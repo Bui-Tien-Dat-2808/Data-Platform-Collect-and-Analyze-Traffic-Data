@@ -189,7 +189,7 @@ services:
     command: scheduler
 
   # ---------------------------------------------
-  # 5. WEB APPLICATION (FastAPI + Leaflet GIS Dashboard)
+  # 5. WEB APPLICATION (FastAPI + Map4D GIS Dashboard)
   # ---------------------------------------------
   web-app:
     build:

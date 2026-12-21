@@ -1,8 +1,9 @@
 """
 Lightweight ML Congestion Forecasting Engine for Urban Traffic Data Platform.
 Trains scikit-learn HistGradientBoostingRegressor on mart_traffic_weather_features
-(with automatic Cold-Start weather-weighted baseline fallback when < 48 hourly rows),
-saves artifacts to S3 Silver (fail-open), and upserts +1h..+3h forecasts to Postgres.
+with city_id categorical + per-city baseline features, timestamp-grouped CV,
+native NaN weather handling, Cold-Start fallback when < 48 hourly rows,
+fail-open S3 artifact caching, and +1h..+3h Postgres forecast upserts.
 """
 
 import argparse
@@ -10,7 +11,6 @@ import io
 import json
 import logging
 import math
-import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,6 +40,9 @@ MODEL_S3_KEY = "ml_models/congestion_model_latest.joblib"
 MIN_ML_TRAINING_ROWS = 48
 
 FEATURE_COLUMNS = [
+    "city_code",
+    "city_baseline_incidents",
+    "city_baseline_delay",
     "hour_sin",
     "hour_cos",
     "day_of_week",
@@ -114,6 +117,15 @@ def _table_exists(cur, table_name: str) -> bool:
     return bool(row and row[0])
 
 
+def _ml_metrics_table_empty(conn) -> bool:
+    with conn.cursor() as cur:
+        if not _table_exists(cur, "ml_model_metrics"):
+            return True
+        cur.execute("SELECT NOT EXISTS (SELECT 1 FROM ml_model_metrics LIMIT 1);")
+        row = cur.fetchone()
+        return bool(row and row[0])
+
+
 def _load_training_dataframe(conn) -> pd.DataFrame:
     with conn.cursor() as cur:
         if _table_exists(cur, "mart_traffic_weather_features"):
@@ -140,7 +152,9 @@ def _load_training_dataframe(conn) -> pd.DataFrame:
                 return pd.DataFrame(rows, columns=cols)
 
         if not _table_exists(cur, "fact_traffic_incidents"):
-            return pd.DataFrame(columns=["city_id", "date_key", "hour_key", *FEATURE_COLUMNS, "total_incidents", "avg_delay_minutes"])
+            return pd.DataFrame(
+                columns=["city_id", "date_key", "hour_key", *FEATURE_COLUMNS, "total_incidents", "avg_delay_minutes"]
+            )
 
         cur.execute(
             """
@@ -176,12 +190,12 @@ def _load_training_dataframe(conn) -> pd.DataFrame:
                 COALESCE(LAG(total_incidents, 1) OVER (PARTITION BY city_id ORDER BY date_key, hour_key), total_incidents) AS lag_1h_incidents,
                 COALESCE(LAG(avg_delay_minutes, 1) OVER (PARTITION BY city_id ORDER BY date_key, hour_key), avg_delay_minutes) AS lag_1h_delay,
                 COALESCE(AVG(total_incidents) OVER (PARTITION BY city_id ORDER BY date_key, hour_key ROWS BETWEEN 3 PRECEDING AND 1 PRECEDING), total_incidents) AS rolling_3h_incidents,
-                0.0 AS rain_1h_mm,
+                NULL::DOUBLE PRECISION AS rain_1h_mm,
                 0.0 AS is_raining,
                 0.0 AS heavy_rain,
-                10.0 AS visibility_km,
-                27.0 AS temp_c,
-                75.0 AS humidity_pct,
+                NULL::DOUBLE PRECISION AS visibility_km,
+                NULL::DOUBLE PRECISION AS temp_c,
+                NULL::DOUBLE PRECISION AS humidity_pct,
                 total_incidents,
                 avg_delay_minutes
             FROM hourly
@@ -213,12 +227,12 @@ def _load_latest_weather_by_city(conn) -> Dict[str, Dict[str, Any]]:
         )
         result: Dict[str, Dict[str, Any]] = {}
         for row in cur.fetchall():
-            vis_m = row[3] if row[3] is not None else 10000
+            vis_m = row[3]
             result[str(row[0]).upper()] = {
-                "temp_c": float(row[1]) if row[1] is not None else 27.0,
-                "humidity_pct": float(row[2]) if row[2] is not None else 75.0,
-                "visibility_km": round(float(vis_m) / 1000.0, 2),
-                "rain_1h_mm": float(row[4]) if row[4] is not None else 0.0,
+                "temp_c": float(row[1]) if row[1] is not None else np.nan,
+                "humidity_pct": float(row[2]) if row[2] is not None else np.nan,
+                "visibility_km": round(float(vis_m) / 1000.0, 2) if vis_m is not None else np.nan,
+                "rain_1h_mm": float(row[4]) if row[4] is not None else np.nan,
                 "forecast_rain_3h_mm": float(row[5]) if row[5] is not None else None,
                 "forecast_temp_3h_c": float(row[6]) if row[6] is not None else None,
             }
@@ -296,11 +310,14 @@ def classify_risk_and_weather_note(
     else:
         risk_level = "Thấp"
 
-    if rain_mm >= 5.0:
+    safe_rain = 0.0 if (rain_mm is None or np.isnan(rain_mm)) else float(rain_mm)
+    safe_vis = 10.0 if (visibility_km is None or np.isnan(visibility_km)) else float(visibility_km)
+
+    if safe_rain >= 5.0:
         note = "Mưa lớn có thể làm tăng ùn tắc ~35%"
-    elif rain_mm >= 1.0:
+    elif safe_rain >= 1.0:
         note = "Có mưa vừa, nguy cơ ùn tắc tăng ~15%"
-    elif visibility_km < 3.0:
+    elif safe_vis < 3.0:
         note = "Tầm nhìn hạn chế, di chuyển chậm hơn ~10%"
     else:
         note = "Thời tiết khô ráo, ít ảnh hưởng giao thông"
@@ -309,12 +326,14 @@ def classify_risk_and_weather_note(
 
 
 def compute_weather_multiplier(rain_mm: float, visibility_km: float) -> float:
+    safe_rain = 0.0 if (rain_mm is None or np.isnan(rain_mm)) else float(rain_mm)
+    safe_vis = 10.0 if (visibility_km is None or np.isnan(visibility_km)) else float(visibility_km)
     multiplier = 1.0
-    if rain_mm >= 5.0:
+    if safe_rain >= 5.0:
         multiplier *= 1.35
-    elif rain_mm >= 1.0:
+    elif safe_rain >= 1.0:
         multiplier *= 1.15
-    if visibility_km < 3.0:
+    if safe_vis < 3.0:
         multiplier *= 1.10
     return multiplier
 
@@ -325,24 +344,40 @@ def _build_feature_row(
     lag_1h_delay: float,
     rolling_3h_incidents: float,
     weather: Dict[str, Any],
+    city_code: float = np.nan,
+    city_baseline_incidents: Optional[float] = None,
+    city_baseline_delay: Optional[float] = None,
 ) -> Dict[str, float]:
     hour = target_vn.hour
-    # Postgres EXTRACT(DOW): Sunday=0..Saturday=6
     pg_dow = (target_vn.weekday() + 1) % 7
-    rain_mm = (
-        float(weather["forecast_rain_3h_mm"])
-        if weather.get("forecast_rain_3h_mm") is not None
-        else float(weather.get("rain_1h_mm", 0.0))
-    )
-    temp_c = (
-        float(weather["forecast_temp_3h_c"])
-        if weather.get("forecast_temp_3h_c") is not None
-        else float(weather.get("temp_c", 27.0))
-    )
-    visibility_km = float(weather.get("visibility_km", 10.0))
-    humidity_pct = float(weather.get("humidity_pct", 75.0))
+
+    raw_rain = weather.get("forecast_rain_3h_mm")
+    if raw_rain is None:
+        raw_rain = weather.get("rain_1h_mm")
+    rain_mm = float(raw_rain) if raw_rain is not None and not pd.isna(raw_rain) else np.nan
+
+    raw_temp = weather.get("forecast_temp_3h_c")
+    if raw_temp is None:
+        raw_temp = weather.get("temp_c")
+    temp_c = float(raw_temp) if raw_temp is not None and not pd.isna(raw_temp) else np.nan
+
+    raw_vis = weather.get("visibility_km")
+    visibility_km = float(raw_vis) if raw_vis is not None and not pd.isna(raw_vis) else np.nan
+
+    raw_hum = weather.get("humidity_pct")
+    humidity_pct = float(raw_hum) if raw_hum is not None and not pd.isna(raw_hum) else np.nan
+
+    is_raining = 1.0 if (not np.isnan(rain_mm) and rain_mm > 0.1) else 0.0
+    heavy_rain = 1.0 if (not np.isnan(rain_mm) and rain_mm >= 5.0) else 0.0
 
     return {
+        "city_code": float(city_code),
+        "city_baseline_incidents": float(
+            city_baseline_incidents if city_baseline_incidents is not None else rolling_3h_incidents
+        ),
+        "city_baseline_delay": float(
+            city_baseline_delay if city_baseline_delay is not None else lag_1h_delay
+        ),
         "hour_sin": round(math.sin(2.0 * math.pi * hour / 24.0), 6),
         "hour_cos": round(math.cos(2.0 * math.pi * hour / 24.0), 6),
         "day_of_week": float(pg_dow),
@@ -352,58 +387,119 @@ def _build_feature_row(
         "lag_1h_delay": float(lag_1h_delay),
         "rolling_3h_incidents": float(rolling_3h_incidents),
         "rain_1h_mm": rain_mm,
-        "is_raining": 1.0 if rain_mm > 0.1 else 0.0,
-        "heavy_rain": 1.0 if rain_mm >= 5.0 else 0.0,
+        "is_raining": is_raining,
+        "heavy_rain": heavy_rain,
         "visibility_km": visibility_km,
         "temp_c": temp_c,
         "humidity_pct": humidity_pct,
     }
 
 
-def train_ml_bundle(df: pd.DataFrame) -> Dict[str, Any]:
-    """Train HistGradientBoostingRegressor models for incidents and delay with TimeSeriesSplit."""
-    X = df[FEATURE_COLUMNS].astype(float)
-    y_inc = df["total_incidents"].astype(float)
-    y_delay = df["avg_delay_minutes"].astype(float)
+def _prepare_training_frame(
+    df: pd.DataFrame,
+) -> Tuple[pd.DataFrame, Dict[str, int], Dict[str, Dict[str, float]]]:
+    work = df.dropna(subset=["total_incidents", "avg_delay_minutes"]).copy()
+    if work.empty:
+        raise ValueError("Training dataframe has no rows with valid target values.")
 
-    tscv = TimeSeriesSplit(n_splits=3)
+    if "city_id" not in work.columns:
+        work["city_id"] = "UNKNOWN"
+    work["city_id"] = work["city_id"].fillna("UNKNOWN").astype(str).str.strip().str.upper()
+
+    unique_cities = sorted(work["city_id"].unique())
+    city_mapping = {cid: idx for idx, cid in enumerate(unique_cities)}
+    work["city_code"] = work["city_id"].map(city_mapping).astype(float)
+
+    city_stats: Dict[str, Dict[str, float]] = {}
+    for cid, grp in work.groupby("city_id"):
+        city_stats[cid] = {
+            "incidents": float(grp["total_incidents"].astype(float).mean()),
+            "delay": float(grp["avg_delay_minutes"].astype(float).mean()),
+        }
+
+    work["city_baseline_incidents"] = work["city_id"].map(lambda c: city_stats[c]["incidents"]).astype(float)
+    work["city_baseline_delay"] = work["city_id"].map(lambda c: city_stats[c]["delay"]).astype(float)
+
+    return work, city_mapping, city_stats
+
+
+def _iter_chronological_splits(work: pd.DataFrame):
+    """Yield chronological (train_mask, val_mask) grouped by (date_key, hour_key) when available."""
+    if {"date_key", "hour_key"}.issubset(work.columns):
+        slots = (
+            work[["date_key", "hour_key"]]
+            .drop_duplicates()
+            .sort_values(["date_key", "hour_key"])
+            .reset_index(drop=True)
+        )
+        if len(slots) >= 4:
+            n_splits = min(3, len(slots) - 1)
+            tscv = TimeSeriesSplit(n_splits=n_splits)
+            slot_keys = list(zip(work["date_key"], work["hour_key"]))
+            for tr_slot_idx, val_slot_idx in tscv.split(slots):
+                tr_set = set(zip(slots.iloc[tr_slot_idx]["date_key"], slots.iloc[tr_slot_idx]["hour_key"]))
+                val_set = set(zip(slots.iloc[val_slot_idx]["date_key"], slots.iloc[val_slot_idx]["hour_key"]))
+                tr_mask = np.array([k in tr_set for k in slot_keys])
+                val_mask = np.array([k in val_set for k in slot_keys])
+                if tr_mask.any() and val_mask.any():
+                    yield tr_mask, val_mask
+            return
+
+    n_splits = min(3, max(2, len(work) // 16))
+    tscv = TimeSeriesSplit(n_splits=n_splits)
+    for tr_idx, val_idx in tscv.split(work):
+        yield tr_idx, val_idx
+
+
+def _make_regressor() -> HistGradientBoostingRegressor:
+    return HistGradientBoostingRegressor(
+        max_depth=4,
+        max_iter=120,
+        learning_rate=0.08,
+        min_samples_leaf=5,
+        categorical_features=[0],  # index 0 = city_code
+        random_state=42,
+    )
+
+
+def train_ml_bundle(df: pd.DataFrame) -> Dict[str, Any]:
+    """Train HistGradientBoostingRegressor models for incidents and delay with grouped TimeSeriesSplit."""
+    work, city_mapping, city_stats = _prepare_training_frame(df)
+    X = work[FEATURE_COLUMNS].astype(float)
+    y_inc = work["total_incidents"].astype(float)
+    y_delay = work["avg_delay_minutes"].astype(float)
+
     maes_inc: List[float] = []
     rmses_inc: List[float] = []
     maes_delay: List[float] = []
 
-    for train_idx, val_idx in tscv.split(X):
-        m_inc = HistGradientBoostingRegressor(
-            max_depth=4, max_iter=120, learning_rate=0.08, random_state=42
-        )
-        m_del = HistGradientBoostingRegressor(
-            max_depth=4, max_iter=120, learning_rate=0.08, random_state=42
-        )
-        m_inc.fit(X.iloc[train_idx], y_inc.iloc[train_idx])
-        m_del.fit(X.iloc[train_idx], y_delay.iloc[train_idx])
-        pred_inc = np.maximum(0.0, m_inc.predict(X.iloc[val_idx]))
-        pred_del = np.maximum(0.0, m_del.predict(X.iloc[val_idx]))
-        maes_inc.append(float(mean_absolute_error(y_inc.iloc[val_idx], pred_inc)))
-        rmses_inc.append(float(root_mean_squared_error(y_inc.iloc[val_idx], pred_inc)))
-        maes_delay.append(float(mean_absolute_error(y_delay.iloc[val_idx], pred_del)))
+    for train_sel, val_sel in _iter_chronological_splits(work):
+        m_inc = _make_regressor()
+        m_del = _make_regressor()
+        m_inc.fit(X.iloc[train_sel], y_inc.iloc[train_sel])
+        m_del.fit(X.iloc[train_sel], y_delay.iloc[train_sel])
+        pred_inc = np.maximum(0.0, m_inc.predict(X.iloc[val_sel]))
+        pred_del = np.maximum(0.0, m_del.predict(X.iloc[val_sel]))
+        maes_inc.append(float(mean_absolute_error(y_inc.iloc[val_sel], pred_inc)))
+        rmses_inc.append(float(root_mean_squared_error(y_inc.iloc[val_sel], pred_inc)))
+        maes_delay.append(float(mean_absolute_error(y_delay.iloc[val_sel], pred_del)))
 
-    final_inc = HistGradientBoostingRegressor(
-        max_depth=4, max_iter=120, learning_rate=0.08, random_state=42
-    )
-    final_delay = HistGradientBoostingRegressor(
-        max_depth=4, max_iter=120, learning_rate=0.08, random_state=42
-    )
+    final_inc = _make_regressor()
+    final_delay = _make_regressor()
     final_inc.fit(X, y_inc)
     final_delay.fit(X, y_delay)
 
     return {
         "model_type": "HistGradientBoostingRegressor",
-        "training_rows": int(len(df)),
+        "training_rows": int(len(work)),
         "mae_incidents": round(float(np.mean(maes_inc)), 2),
         "rmse_incidents": round(float(np.mean(rmses_inc)), 2),
         "mae_delay": round(float(np.mean(maes_delay)), 2),
         "model_incidents": final_inc,
         "model_delay": final_delay,
         "feature_columns": FEATURE_COLUMNS,
+        "city_mapping": city_mapping,
+        "city_baselines": city_stats,
     }
 
 
@@ -435,10 +531,15 @@ def _try_load_model_from_s3() -> Optional[Dict[str, Any]]:
         client = get_s3_client(s3_cfg)
         raw = get_bytes(client, s3_cfg["bucket_silver"], MODEL_S3_KEY)
         bundle = joblib.load(io.BytesIO(raw))
-        if isinstance(bundle, dict) and "model_incidents" in bundle and "model_delay" in bundle:
+        if (
+            isinstance(bundle, dict)
+            and "model_incidents" in bundle
+            and "model_delay" in bundle
+            and bundle.get("feature_columns") == FEATURE_COLUMNS
+        ):
             return bundle
     except Exception as exc:
-        logger.info("No cached ML model loaded from S3 (%s); will train/fallback.", exc)
+        logger.info("No compatible ML model loaded from S3 (%s); will train/fallback.", exc)
     return None
 
 
@@ -455,6 +556,8 @@ def generate_forecasts(
 
     model_type = bundle["model_type"] if bundle else "baseline_weather_weighted"
     mae_incidents = bundle.get("mae_incidents") if bundle else None
+    city_mapping = bundle.get("city_mapping", {}) if bundle else {}
+    city_baselines = bundle.get("city_baselines", {}) if bundle else {}
 
     for city_id, state in sorted(baselines.items()):
         weather = weather_by_city.get(city_id, {})
@@ -462,9 +565,23 @@ def generate_forecasts(
         lag_del = state["lag_1h_delay"]
         roll_3h = state["rolling_3h_incidents"]
 
+        city_code = float(city_mapping[city_id]) if city_id in city_mapping else np.nan
+        city_base = city_baselines.get(city_id, {})
+        base_inc = city_base.get("incidents", roll_3h)
+        base_del = city_base.get("delay", lag_del)
+
         for horizon in (1, 2, 3):
             target_vn = base_vn + timedelta(hours=horizon)
-            feat = _build_feature_row(target_vn, lag_inc, lag_del, roll_3h, weather)
+            feat = _build_feature_row(
+                target_vn,
+                lag_inc,
+                lag_del,
+                roll_3h,
+                weather,
+                city_code=city_code,
+                city_baseline_incidents=base_inc,
+                city_baseline_delay=base_del,
+            )
             rain_mm = feat["rain_1h_mm"]
             vis_km = feat["visibility_km"]
 
@@ -474,7 +591,11 @@ def generate_forecasts(
                 pred_del = max(0.0, float(bundle["model_delay"].predict(row_df)[0]))
             else:
                 hour = target_vn.hour
-                hour_factor = 1.15 if (7 <= hour <= 9 or 17 <= hour <= 19) else (0.65 if 0 <= hour < 5 else 1.0)
+                hour_factor = (
+                    1.15
+                    if (7 <= hour <= 9 or 17 <= hour <= 19)
+                    else (0.65 if 0 <= hour < 5 else 1.0)
+                )
                 w_mult = compute_weather_multiplier(rain_mm, vis_km)
                 pred_inc = max(0.0, round(0.6 * lag_inc + 0.4 * roll_3h, 1) * hour_factor * w_mult)
                 pred_del = max(0.5, lag_del * (1.0 + 0.4 * (w_mult - 1.0)))
@@ -520,21 +641,34 @@ def run_train_and_forecast(mode: str = "auto", dry_run: bool = False) -> Dict[st
         weather_by_city = _load_latest_weather_by_city(conn)
         baselines = _load_target_cities_and_baselines(conn)
 
+        valid_df = df.dropna(subset=["total_incidents", "avg_delay_minutes"])
         bundle: Optional[Dict[str, Any]] = None
-        if len(df) >= MIN_ML_TRAINING_ROWS:
+        if len(valid_df) >= MIN_ML_TRAINING_ROWS:
+            loaded_from_s3 = False
             if mode == "forecast":
                 bundle = _try_load_model_from_s3()
+                loaded_from_s3 = bundle is not None
+
             if bundle is None:
-                bundle = train_ml_bundle(df)
-                logger.info(
-                    "Trained %s on %d rows (MAE incidents=%.2f, RMSE=%.2f, MAE delay=%.2f).",
-                    bundle["model_type"],
-                    bundle["training_rows"],
-                    bundle["mae_incidents"],
-                    bundle["rmse_incidents"],
-                    bundle["mae_delay"],
+                bundle = train_ml_bundle(valid_df)
+                should_persist_metrics = (
+                    mode in ("retrain", "full") or _ml_metrics_table_empty(conn)
                 )
-                if not dry_run:
+                if mode == "forecast" and not loaded_from_s3 and not should_persist_metrics:
+                    logger.info(
+                        "cold_start forecast fit on %d rows (S3 miss; skipping duplicate ml_model_metrics row).",
+                        bundle["training_rows"],
+                    )
+                else:
+                    logger.info(
+                        "Trained %s on %d rows (MAE incidents=%.2f, RMSE=%.2f, MAE delay=%.2f).",
+                        bundle["model_type"],
+                        bundle["training_rows"],
+                        bundle["mae_incidents"],
+                        bundle["rmse_incidents"],
+                        bundle["mae_delay"],
+                    )
+                if not dry_run and should_persist_metrics:
                     with conn.cursor() as cur:
                         cur.execute(
                             """
@@ -556,7 +690,7 @@ def run_train_and_forecast(mode: str = "auto", dry_run: bool = False) -> Dict[st
         else:
             logger.info(
                 "Cold-Start mode (%d < %d hourly rows); using baseline_weather_weighted.",
-                len(df),
+                len(valid_df),
                 MIN_ML_TRAINING_ROWS,
             )
 
@@ -595,7 +729,7 @@ def run_train_and_forecast(mode: str = "auto", dry_run: bool = False) -> Dict[st
 
         return {
             "mode": mode,
-            "training_rows": int(len(df)),
+            "training_rows": int(len(valid_df)),
             "model_type": bundle["model_type"] if bundle else "baseline_weather_weighted",
             "mae_incidents": bundle.get("mae_incidents") if bundle else None,
             "forecast_count": len(forecasts),

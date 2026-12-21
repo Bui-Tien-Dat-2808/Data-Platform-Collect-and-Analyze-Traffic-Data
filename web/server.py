@@ -4,9 +4,12 @@ Provides RESTful APIs for cities, live incidents, KPIs, and status.
 Includes Google Maps-like traffic severity color tagging and Auto-refresh support.
 """
 
+from collections import defaultdict, deque
 import logging
 import os
-from typing import Optional
+import threading
+import time
+from typing import Dict, Optional
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -58,13 +61,70 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
+_rate_lock = threading.Lock()
+_rate_buckets: Dict[str, deque] = defaultdict(deque)
+_LOCAL_EXEMPT_HOSTS = {"", "127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _get_rate_limit_per_min() -> int:
+    raw = os.getenv("API_RATE_LIMIT_PER_MIN", "60").strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return 60
+
+
+def _get_client_ip(request: Optional[Request]) -> str:
+    if request is None:
+        return ""
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return str(request.client.host if request.client else "").strip()
+
+
+def _enforce_rate_limit(request: Optional[Request]) -> None:
+    limit = _get_rate_limit_per_min()
+    if limit <= 0:
+        return
+    client_ip = _get_client_ip(request)
+    if client_ip in _LOCAL_EXEMPT_HOSTS:
+        return
+
+    now = time.monotonic()
+    cutoff = now - 60.0
+    with _rate_lock:
+        bucket = _rate_buckets[client_ip]
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Please try again later.",
+            )
+        bucket.append(now)
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    """Attach baseline browser security headers to all HTTP responses."""
+    """Attach baseline browser security headers and CSP to all HTTP responses."""
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://api.map4d.vn https://*.map4d.vn; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://api.map4d.vn https://*.map4d.vn; "
+        "img-src 'self' data: blob: https://api.map4d.vn https://*.map4d.vn; "
+        "font-src 'self' data: https://fonts.gstatic.com https://api.map4d.vn https://*.map4d.vn; "
+        "connect-src 'self' https://api.map4d.vn https://*.map4d.vn https://cdn.jsdelivr.net; "
+        "worker-src 'self' blob:; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'self'",
+    )
     return response
 
 # Mount static files (Frontend HTML/CSS/JS)
@@ -100,19 +160,22 @@ def api_get_cities():
         raise HTTPException(status_code=500, detail="Internal server error")
 
 CITY_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
+CITY_ID_DESC = "City identifier across 63 Vietnam provinces or 'ALL' nationwide (e.g., HAN, SGN, DAD, HPH, ALL)"
 
 
 @app.get("/api/dashboard")
 def api_get_dashboard(
+    request: Request,
     city_id: str = Query(
         "HAN",
         min_length=2,
         max_length=16,
         pattern=CITY_ID_PATTERN,
-        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+        description=CITY_ID_DESC,
     )
 ):
     """Retrieve live KPIs, incidents, map-wide incidents, and type distribution in one request."""
+    _enforce_rate_limit(request)
     city_id = city_id.upper()
     try:
         ensure_city_fresh(city_id)
@@ -142,7 +205,7 @@ def api_get_incidents(
         min_length=2,
         max_length=16,
         pattern=CITY_ID_PATTERN,
-        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+        description=CITY_ID_DESC,
     )
 ):
     """
@@ -170,7 +233,7 @@ def api_get_kpi(
         min_length=2,
         max_length=16,
         pattern=CITY_ID_PATTERN,
-        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+        description=CITY_ID_DESC,
     )
 ):
     """Retrieve live aggregated KPI metrics (total spots, queue length, delay)."""
@@ -194,7 +257,7 @@ def api_get_distribution(
         min_length=2,
         max_length=16,
         pattern=CITY_ID_PATTERN,
-        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+        description=CITY_ID_DESC,
     )
 ):
     """Retrieve distribution breakdown of incident categories for charting."""
@@ -219,7 +282,7 @@ def api_get_trends(
         min_length=2,
         max_length=16,
         pattern=CITY_ID_PATTERN,
-        description="City identifier (e.g., HAN, SGN, DAD, HPH, CTO)",
+        description=CITY_ID_DESC,
     ),
     hours: int = Query(24, ge=6, le=168, description="Lookback window in hours (6 to 168)"),
 ):
@@ -250,15 +313,17 @@ def api_get_trends(
 
 @app.get("/api/weather-forecast")
 def api_get_weather_forecast(
+    request: Request,
     city_id: str = Query(
         "HAN",
         min_length=2,
         max_length=16,
         pattern=CITY_ID_PATTERN,
-        description="City identifier (e.g., HAN, SGN, DAD, or ALL)",
+        description=CITY_ID_DESC,
     ),
 ):
     """Retrieve latest OpenWeatherMap observation and +1h..+3h ML congestion forecast."""
+    _enforce_rate_limit(request)
     city_id = city_id.upper()
     try:
         ensure_weather_fresh(city_id)

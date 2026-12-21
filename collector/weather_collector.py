@@ -89,6 +89,7 @@ def _request_with_retry(
         try:
             resp = requests.get(url, params=params, timeout=12)
             if resp.status_code == 429:
+                last_exc = RuntimeError(f"HTTP 429 Too Many Requests for {url}")
                 wait = 2.0 * (attempt + 1)
                 logger.warning("OpenWeatherMap 429 rate limit; sleeping %.1fs", wait)
                 time.sleep(wait)

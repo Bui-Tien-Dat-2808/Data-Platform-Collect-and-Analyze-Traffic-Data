@@ -161,11 +161,6 @@ def run_collector(config_path: str = "config/hanoi_corridors.json", direct_s3: b
 
     logger.info(f"Cycle completed. Collected {len(collected_records)} raw records.")
 
-    # Save local copy
-    sample_file = PROJECT_ROOT / "collector" / "sample_batch.json"
-    save_json_atomic(sample_file, collected_records)
-    logger.info(f"Sample data persisted to {sample_file}")
-
     if use_direct_s3:
         from config.storage import (
             ensure_bucket_exists,
@@ -194,6 +189,10 @@ def run_collector(config_path: str = "config/hanoi_corridors.json", direct_s3: b
         )
         logger.info("Uploaded Flow batch %s directly to s3://%s/%s", batch_id, bucket_bronze, object_key)
     else:
+        sample_file = PROJECT_ROOT / "collector" / "sample_batch.json"
+        save_json_atomic(sample_file, collected_records)
+        logger.info(f"Sample data persisted to {sample_file}")
+
         from collector.kafka_producer import publish_batch
         publish_batch(
             KAFKA_TOPIC_TRAFFIC_RAW,
