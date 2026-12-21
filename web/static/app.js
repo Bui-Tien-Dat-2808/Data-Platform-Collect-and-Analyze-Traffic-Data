@@ -605,7 +605,6 @@ function setupEventListeners() {
 
   document.getElementById('btnShowAll').addEventListener('click', () => clearFocusedIncident({ resetCamera: true }));
   document.getElementById('btnAnalyticsAll')?.addEventListener('click', () => loadTrendsData('ALL'));
-  document.getElementById('btnForecastAll')?.addEventListener('click', () => loadForecastTabData('ALL'));
   document.getElementById('searchInput').addEventListener('input', renderIncidentList);
   document.getElementById('tabLiveMap')?.addEventListener('click', () => switchDashboardView('map'));
   document.getElementById('tabAnalytics')?.addEventListener('click', () => switchDashboardView('analytics'));
@@ -1642,13 +1641,6 @@ function getRiskColor(risk) {
 async function loadForecastTabData(cityId) {
   forecastCityId = cityId;
   const reqId = ++forecastRequestSequence;
-  const cityMeta = cities[cityId];
-  const labelText = cityMeta ? `· ${cityMeta.name}` : `· ${cityId}`;
-  const cityEl = document.getElementById('forecastCityName');
-  if (cityEl) cityEl.textContent = labelText;
-
-  const btnAll = document.getElementById('btnForecastAll');
-  if (btnAll) btnAll.hidden = cityId === 'ALL';
 
   try {
     const result = await fetchJson(`/api/weather-forecast?city_id=${encodeURIComponent(cityId)}`);
@@ -1666,32 +1658,7 @@ async function loadForecastTabData(cityId) {
 }
 
 function renderForecastView(weather, forecast, cityId) {
-  const badgeEl = document.getElementById('forecastModelBadge');
-  const riskEl = document.getElementById('forecastOverallRisk');
   const points = Array.isArray(forecast?.points) ? forecast.points : [];
-
-  if (badgeEl) {
-    const modelInfo = forecast?.model_info || null;
-    const modelType = String(modelInfo?.model_type || forecast?.model_type || '');
-    if (modelType.toLowerCase().includes('hist')) {
-      const parts = ['HistGradientBoosting'];
-      const mae = modelInfo?.mae_incidents ?? forecast?.mae_incidents;
-      if (mae !== null && mae !== undefined) parts.push(`MAE ${formatNumber(mae, 1)}`);
-      if (modelInfo?.rmse_incidents !== null && modelInfo?.rmse_incidents !== undefined) {
-        parts.push(`RMSE ${formatNumber(modelInfo.rmse_incidents, 1)}`);
-      }
-      if (modelInfo?.training_rows) parts.push(`${formatNumber(modelInfo.training_rows, 0)} mẫu`);
-      badgeEl.textContent = parts.join(' · ');
-    } else {
-      badgeEl.textContent = 'Baseline thời tiết';
-    }
-  }
-
-  if (riskEl) {
-    const risk = forecast?.risk_level || '--';
-    riskEl.textContent = risk === '--' ? '--' : `Rủi ro: ${risk}`;
-    riskEl.className = risk === '--' ? 'forecast-risk' : `forecast-risk ${getRiskClass(risk)}`;
-  }
 
   renderForecastWeatherBar(weather, cityId);
   renderForecastCards(points);
@@ -1754,7 +1721,6 @@ function renderForecastCards(points) {
   grid.innerHTML = points.map((pt) => {
     const horizon = Number(pt.horizon_hours) || 1;
     const hourLabel = pt.hour_label || `+${horizon}h`;
-    const risk = String(pt.risk_level || 'Trung bình');
     const predInc = formatNumber(pt.predicted_incidents || 0, 1);
     const predDelay = formatNumber(pt.predicted_avg_delay_minutes || 0, 1);
     const note = pt.weather_impact_note || 'Thời tiết ổn định';
@@ -1762,7 +1728,6 @@ function renderForecastCards(points) {
       <article class="forecast-card">
         <div class="forecast-card-top">
           <span class="forecast-horizon">+${horizon} giờ · <span class="forecast-time">${escapeHtml(hourLabel)}</span></span>
-          <span class="forecast-risk ${getRiskClass(risk)}">${escapeHtml(risk)}</span>
         </div>
         <div class="forecast-card-metrics">
           <span class="fc-metric"><strong class="fc-metric-val">${escapeHtml(predInc)}</strong><span class="fc-metric-unit">điểm dự kiến</span></span>

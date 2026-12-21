@@ -1,6 +1,8 @@
+from datetime import datetime
 import os
 import unittest
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import psycopg2
 from fastapi.testclient import TestClient
@@ -445,11 +447,11 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
         self.assertEqual(trends_resp.json()["data"]["lifecycle"], sample_lifecycle)
 
-    def test_index_html_streamlined_ui_and_v89_assets(self):
+    def test_index_html_streamlined_ui_and_v810_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.9", html)
+        self.assertIn("/static/app.js?v=8.10", html)
         for expected_id in (
             "tabForecast",
             "forecastView",
@@ -468,7 +470,8 @@ class WebApiTests(unittest.TestCase):
             self.assertIn(expected_id, html)
         for removed_id in ('id="mlForecastBanner"', 'id="btnToggleFlow"', 'id="dataStatus"', 'id="refreshTimer"', 'id="btnRefresh"', 'id="kpiTime"'):
             self.assertNotIn(removed_id, html)
-        self.assertNotIn("mlForecastBanner", html)
+        for removed_name in ("mlForecastBanner", "forecastCityName", "btnForecastAll", "forecastModelBadge", "forecastOverallRisk"):
+            self.assertNotIn(removed_name, html)
 
     def test_static_app_js_removes_flow_tile_overlay(self):
         response = self.client.get("/static/app.js")
@@ -513,6 +516,22 @@ class WebDatabaseRetryTests(unittest.TestCase):
                 ((fresh_conn,), {"close": False}),
             ],
         )
+
+    def test_live_fallback_forecast_produces_non_flat_midday_horizons(self):
+        vn_1049 = datetime(2026, 12, 21, 10, 49, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh"))
+        points = web_database._build_live_fallback_forecast_points(
+            normalized_id="HAN",
+            current_inc=181,
+            current_delay=4.8,
+            weather_row={"rain_1h_mm": 0.0, "forecast_rain_3h_mm": 0.0, "visibility_m": 10000},
+            vn_now=vn_1049,
+        )
+        self.assertEqual([p["horizon_hours"] for p in points], [1, 2, 3])
+        self.assertEqual([p["hour_label"] for p in points], ["11:00", "12:00", "13:00"])
+        incidents = [p["predicted_incidents"] for p in points]
+        self.assertEqual(len(set(incidents)), 3)
+        self.assertGreater(incidents[0], incidents[1])
+        self.assertGreater(incidents[1], incidents[2])
 
 
 if __name__ == "__main__":

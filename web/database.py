@@ -914,13 +914,37 @@ def _classify_forecast_risk(pred_inc: float, pred_delay: float, is_all: bool) ->
     return "Thấp"
 
 
+HOURLY_DIURNAL_PROFILE: Dict[int, float] = {
+    0: 0.30,
+    1: 0.26,
+    2: 0.24,
+    3: 0.25,
+    4: 0.34,
+    5: 0.55,
+    6: 0.84,
+    7: 1.22,
+    8: 1.34,
+    9: 1.12,
+    10: 0.94,
+    11: 1.05,
+    12: 0.96,
+    13: 0.88,
+    14: 0.92,
+    15: 0.98,
+    16: 1.12,
+    17: 1.32,
+    18: 1.38,
+    19: 1.16,
+    20: 0.92,
+    21: 0.76,
+    22: 0.58,
+    23: 0.42,
+}
+
+
 def _rush_multiplier(hour_vn: int) -> float:
-    """Return diurnal traffic multiplier for a Vietnam local hour."""
-    if hour_vn in (7, 8, 9, 17, 18, 19):
-        return 1.25
-    if hour_vn in (0, 1, 2, 3, 4, 5):
-        return 0.65
-    return 1.0
+    """Return 24-hour Vietnam urban traffic diurnal multiplier for local hour (0-23)."""
+    return HOURLY_DIURNAL_PROFILE.get(int(hour_vn) % 24, 1.0)
 
 
 def _build_live_fallback_forecast_points(
@@ -929,11 +953,21 @@ def _build_live_fallback_forecast_points(
     current_delay: float,
     weather_row: Optional[Dict[str, Any]],
     vn_now: datetime,
+    hourly_history: Optional[Dict[int, Dict[str, float]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Compute deterministic +1h..+3h weather-weighted forecast points on the fly."""
+    """
+    Compute deterministic +1h..+3h forecast points blending historical hourly averages
+    (55%), the 24-hour Vietnam diurnal curve (45%), weather multipliers, and horizon
+    mean-reversion so consecutive horizons move realistically instead of staying flat.
+    """
     is_all = normalized_id == "ALL"
     base_hour = vn_now.replace(minute=0, second=0, microsecond=0)
-    cur_rush = _rush_multiplier(base_hour.hour)
+    cur_hour = base_hour.hour
+    cur_diurnal = _rush_multiplier(cur_hour)
+    history = hourly_history or {}
+    cur_hist_row = history.get(cur_hour) or {}
+    cur_hist_inc = float(cur_hist_row.get("avg_incidents") or 0.0)
+    cur_hist_delay = float(cur_hist_row.get("avg_delay") or 0.0)
 
     rain_now = float((weather_row or {}).get("rain_1h_mm") or 0.0)
     rain_3h = float((weather_row or {}).get("forecast_rain_3h_mm") or 0.0)
@@ -943,9 +977,30 @@ def _build_live_fallback_forecast_points(
     points: List[Dict[str, Any]] = []
     for horizon in (1, 2, 3):
         target_vn = base_hour + timedelta(hours=horizon)
-        target_rush = _rush_multiplier(target_vn.hour)
-        rain_val = rain_now if horizon == 1 and rain_now > rain_3h else max(rain_now, rain_3h)
+        target_hour = target_vn.hour
+        target_diurnal = _rush_multiplier(target_hour)
+        diurnal_ratio = target_diurnal / cur_diurnal if cur_diurnal > 0 else 1.0
 
+        tgt_hist_row = history.get(target_hour) or {}
+        tgt_hist_inc = float(tgt_hist_row.get("avg_incidents") or 0.0)
+        tgt_hist_delay = float(tgt_hist_row.get("avg_delay") or 0.0)
+
+        if cur_hist_inc > 0 and tgt_hist_inc > 0:
+            hist_ratio = tgt_hist_inc / cur_hist_inc
+            inc_ratio = (0.55 * hist_ratio) + (0.45 * diurnal_ratio)
+        else:
+            inc_ratio = diurnal_ratio
+        inc_ratio = max(0.55, min(1.55, inc_ratio))
+
+        diurnal_delay_ratio = 0.72 + 0.28 * diurnal_ratio
+        if cur_hist_delay > 0 and tgt_hist_delay > 0:
+            hist_delay_ratio = tgt_hist_delay / cur_hist_delay
+            delay_ratio = (0.55 * hist_delay_ratio) + (0.45 * diurnal_delay_ratio)
+        else:
+            delay_ratio = diurnal_delay_ratio
+        delay_ratio = max(0.65, min(1.45, delay_ratio))
+
+        rain_val = rain_now if horizon == 1 and rain_now > rain_3h else max(rain_now, rain_3h)
         if rain_val >= 5.0:
             weather_mult = 1.35
             rain_note = "Mưa lớn có thể làm tăng ùn tắc ~35%"
@@ -960,15 +1015,28 @@ def _build_live_fallback_forecast_points(
             weather_mult += 0.10
             rain_note = f"{rain_note}; tầm nhìn giảm ({vis_km:.1f} km)"
 
-        if target_vn.hour in (7, 8, 9, 17, 18, 19):
+        if target_hour in (7, 8, 9, 17, 18, 19):
             note = f"Khung giờ cao điểm; {rain_note.lower()}"
+        elif target_hour in (11, 16):
+            note = f"Giờ chuyển giao mật độ tăng; {rain_note.lower()}"
         else:
             note = rain_note
 
-        scale = (target_rush / cur_rush) * weather_mult
-        pred_inc = round(max(0.0, float(current_inc) * scale), 1)
-        delay_scale = (0.85 + 0.15 * (target_rush / cur_rush)) * (1.0 + (weather_mult - 1.0) * 0.7)
-        pred_delay = round(max(0.0, float(current_delay) * delay_scale), 1)
+        reversion_weight = 0.08 * horizon
+        anchor_inc = float(current_inc) * inc_ratio
+        baseline_inc = tgt_hist_inc if tgt_hist_inc > 0 else (float(current_inc) * diurnal_ratio)
+        pred_inc = round(
+            max(0.0, ((1.0 - reversion_weight) * anchor_inc + reversion_weight * baseline_inc) * weather_mult),
+            1,
+        )
+
+        anchor_delay = float(current_delay) * delay_ratio
+        baseline_delay = tgt_hist_delay if tgt_hist_delay > 0 else (float(current_delay) * diurnal_delay_ratio)
+        weather_delay_mult = 1.0 + (weather_mult - 1.0) * 0.7
+        pred_delay = round(
+            max(0.0, ((1.0 - reversion_weight) * anchor_delay + reversion_weight * baseline_delay) * weather_delay_mult),
+            1,
+        )
         risk = _classify_forecast_risk(pred_inc, pred_delay, is_all=is_all)
 
         points.append({
@@ -1186,6 +1254,58 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
         ORDER BY horizon_hours ASC;
     """
 
+    hourly_agg_query = """
+        WITH daily_hourly AS (
+            SELECT
+                date_key,
+                hour_key,
+                SUM(total_incidents)::FLOAT AS total_incidents,
+                CASE
+                    WHEN COALESCE(SUM(total_incidents), 0) > 0
+                    THEN SUM(avg_delay_minutes * total_incidents) / SUM(total_incidents)
+                    ELSE 0.0
+                END AS avg_delay
+            FROM agg_hourly_incident_summary
+            WHERE (%s = 'ALL' OR city_id = %s)
+            GROUP BY date_key, hour_key
+        )
+        SELECT
+            hour_key::INT AS hour_key,
+            AVG(total_incidents)::FLOAT AS avg_incidents,
+            AVG(avg_delay)::FLOAT AS avg_delay
+        FROM daily_hourly
+        GROUP BY hour_key;
+    """
+
+    hourly_fact_query = """
+        WITH fact_deduped AS (
+            SELECT
+                city_id,
+                DATE_TRUNC('hour', fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh') AS slot_vn,
+                EXTRACT(HOUR FROM (fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh'))::INT AS hour_key,
+                incident_id,
+                MAX(delay_minutes) AS max_delay_minutes
+            FROM fact_traffic_incidents
+            WHERE (%s = 'ALL' OR city_id = %s)
+            GROUP BY 1, 2, 3, 4
+        ),
+        slot_totals AS (
+            SELECT
+                slot_vn,
+                hour_key,
+                COUNT(*)::FLOAT AS slot_incidents,
+                COALESCE(AVG(max_delay_minutes), 0)::FLOAT AS slot_delay
+            FROM fact_deduped
+            GROUP BY 1, 2
+        )
+        SELECT
+            hour_key,
+            AVG(slot_incidents)::FLOAT AS avg_incidents,
+            AVG(slot_delay)::FLOAT AS avg_delay
+        FROM slot_totals
+        GROUP BY hour_key;
+    """
+
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(current_query, (normalized_id, normalized_id))
@@ -1202,7 +1322,8 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
                 SELECT
                     to_regclass('public.pred_traffic_forecast') IS NOT NULL AS has_pred,
                     to_regclass('public.stg_weather_observations') IS NOT NULL AS has_weather,
-                    to_regclass('public.ml_model_metrics') IS NOT NULL AS has_metrics;
+                    to_regclass('public.ml_model_metrics') IS NOT NULL AS has_metrics,
+                    to_regclass('public.agg_hourly_incident_summary') IS NOT NULL AS has_agg;
                 """
             )
             tables = cur.fetchone() or {}
@@ -1240,12 +1361,33 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
                     by_horizon.setdefault(int(h_val), row)
 
             if len(by_horizon) < 3:
+                hourly_history: Dict[int, Dict[str, float]] = {}
+                if bool(tables.get("has_agg")):
+                    cur.execute(hourly_agg_query, (normalized_id, normalized_id))
+                    for h_row in cur.fetchall():
+                        hk = h_row.get("hour_key")
+                        if hk is not None:
+                            hourly_history[int(hk)] = {
+                                "avg_incidents": float(h_row.get("avg_incidents") or 0.0),
+                                "avg_delay": float(h_row.get("avg_delay") or 0.0),
+                            }
+                if len(hourly_history) < 4:
+                    cur.execute(hourly_fact_query, (normalized_id, normalized_id))
+                    for h_row in cur.fetchall():
+                        hk = h_row.get("hour_key")
+                        if hk is not None and int(hk) not in hourly_history:
+                            hourly_history[int(hk)] = {
+                                "avg_incidents": float(h_row.get("avg_incidents") or 0.0),
+                                "avg_delay": float(h_row.get("avg_delay") or 0.0),
+                            }
+
                 fallback_points = _build_live_fallback_forecast_points(
                     normalized_id=normalized_id,
                     current_inc=current_inc,
                     current_delay=current_delay,
                     weather_row=weather_row,
                     vn_now=vn_now,
+                    hourly_history=hourly_history,
                 )
                 fb_by_horizon = {int(pt["horizon_hours"]): pt for pt in fallback_points}
                 rows = [by_horizon.get(h) or fb_by_horizon[h] for h in (1, 2, 3)]
