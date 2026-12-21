@@ -112,17 +112,27 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   clip-path: inset(50%);
 }
 
-.select-wrap { position: relative; }
+.select-wrap { position: relative; max-width: 100%; }
 
 .city-select {
   min-height: 44px;
   min-width: 210px;
+  max-width: 100%;
   padding: 0 36px 0 13px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
   color: var(--ink);
   cursor: pointer;
+}
+
+.city-select.city-select-compact {
+  min-height: 34px;
+  min-width: 175px;
+  max-width: 100%;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 0 32px 0 11px;
 }
 
 .button {
@@ -619,7 +629,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 
 @media (max-width: 600px) {
   .topbar-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .select-wrap, .city-select { width: 100%; min-width: 0; }
+  .select-wrap, .city-select, .city-select.city-select-compact { width: 100%; min-width: 0; max-width: 100%; }
   .view-tabs { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .view-tab { min-width: 0; text-align: center; padding: 0 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
   .lifecycle-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -761,6 +771,24 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   min-height: 0;
   min-width: 0;
   flex: 1;
+}
+.view-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.view-toolbar-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
 }
 .lifecycle-strip {
   display: grid;

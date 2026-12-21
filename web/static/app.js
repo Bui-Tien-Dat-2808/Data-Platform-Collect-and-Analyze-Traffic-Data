@@ -30,9 +30,9 @@ let map = null;
 let activeMapOverlays = [];
 let popupMarker = null;
 let popupOpen = false;
-let currentCity = 'HAN';
-let analyticsCityId = 'HAN';
-let forecastCityId = 'HAN';
+let currentCity = 'ALL';
+let analyticsCityId = 'ALL';
+let forecastCityId = 'ALL';
 let refreshCountdown = REFRESH_INTERVAL_SECONDS;
 let chartInstance = null;
 let activeView = 'map';
@@ -163,6 +163,48 @@ if (document.readyState === 'loading') {
   initializeDashboard();
 }
 
+function populateCitySelect(grouped) {
+  const targets = [
+    ['citySelect', () => currentCity, (val) => { currentCity = val; }],
+    ['analyticsCitySelect', () => analyticsCityId, (val) => { analyticsCityId = val; }],
+    ['forecastCitySelect', () => forecastCityId, (val) => { forecastCityId = val; }]
+  ];
+
+  const templateFragment = document.createDocumentFragment();
+  const allOption = document.createElement('option');
+  allOption.value = 'ALL';
+  allOption.textContent = 'Toàn quốc (Việt Nam)';
+  templateFragment.appendChild(allOption);
+
+  grouped.forEach((regionCities, regionLabel) => {
+    if (regionCities.length === 0) return;
+    const optgroup = document.createElement('optgroup');
+    optgroup.label = regionLabel;
+    regionCities
+      .slice()
+      .sort((a, b) => (Number(a.tier) - Number(b.tier)) || String(a.city_name).localeCompare(String(b.city_name), 'vi'))
+      .forEach((city) => {
+        const option = document.createElement('option');
+        option.value = city.city_id;
+        option.textContent = city.city_name;
+        optgroup.appendChild(option);
+      });
+    templateFragment.appendChild(optgroup);
+  });
+
+  targets.forEach(([elementId, getValue, setValue]) => {
+    const selectEl = document.getElementById(elementId);
+    if (!selectEl) return;
+    selectEl.replaceChildren(templateFragment.cloneNode(true));
+    let value = getValue();
+    if (!cities[value]) {
+      value = 'ALL';
+      setValue(value);
+    }
+    selectEl.value = value;
+  });
+}
+
 async function loadCitiesConfig() {
   try {
     const response = await fetch('/api/cities');
@@ -173,13 +215,6 @@ async function loadCitiesConfig() {
     const nextCities = {
       ALL: { name: 'Toàn quốc (Việt Nam)', center: [16.2, 106.8], zoom: 6, tier: 0, region: 'Toàn quốc' }
     };
-    const citySelect = document.getElementById('citySelect');
-    citySelect.replaceChildren();
-
-    const allOption = document.createElement('option');
-    allOption.value = 'ALL';
-    allOption.textContent = 'Toàn quốc (Việt Nam)';
-    citySelect.appendChild(allOption);
 
     const regionOrder = ['Miền Bắc', 'Miền Trung', 'Miền Nam'];
     const grouped = new Map(regionOrder.map((region) => [region, []]));
@@ -197,25 +232,8 @@ async function loadCitiesConfig() {
       };
     });
 
-    grouped.forEach((regionCities, regionLabel) => {
-      if (regionCities.length === 0) return;
-      const optgroup = document.createElement('optgroup');
-      optgroup.label = regionLabel;
-      regionCities
-        .slice()
-        .sort((a, b) => (Number(a.tier) - Number(b.tier)) || String(a.city_name).localeCompare(String(b.city_name), 'vi'))
-        .forEach((city) => {
-          const option = document.createElement('option');
-          option.value = city.city_id;
-          option.textContent = city.city_name;
-          optgroup.appendChild(option);
-        });
-      citySelect.appendChild(optgroup);
-    });
-
     cities = nextCities;
-    if (!cities[currentCity]) currentCity = result.data[0].city_id;
-    citySelect.value = currentCity;
+    populateCitySelect(grouped);
     updateMapCityName();
   } catch (error) {
     console.warn('Không thể tải danh sách thành phố; dùng cấu hình mặc định.', error);
@@ -492,10 +510,8 @@ function getBoundsZoom(bounds, paddingPx = 64) {
 }
 
 function setupEventListeners() {
-  document.getElementById('citySelect').addEventListener('change', (event) => {
+  document.getElementById('citySelect')?.addEventListener('change', (event) => {
     currentCity = event.target.value;
-    analyticsCityId = currentCity;
-    forecastCityId = currentCity;
     focusedId = null;
     pendingFocusPopupKey = null;
     closeIncidentPopups();
@@ -508,11 +524,18 @@ function setupEventListeners() {
     }
     loadDashboardData(currentCity, { showListSkeleton: true });
     loadWeatherChipForCity(currentCity);
-    if (activeView === 'analytics') {
-      loadTrendsData(analyticsCityId);
-    } else if (activeView === 'forecast') {
-      loadForecastTabData(forecastCityId);
-    }
+    resetRefreshTimer();
+  });
+
+  document.getElementById('analyticsCitySelect')?.addEventListener('change', (event) => {
+    analyticsCityId = event.target.value;
+    loadTrendsData(analyticsCityId);
+    resetRefreshTimer();
+  });
+
+  document.getElementById('forecastCitySelect')?.addEventListener('change', (event) => {
+    forecastCityId = event.target.value;
+    loadForecastTabData(forecastCityId);
     resetRefreshTimer();
   });
 
@@ -1059,8 +1082,6 @@ function selectIncident(featureKey, { toggle = false, keyboard = false } = {}) {
   const switchingCity = Boolean(clickedCityId && clickedCityId !== currentCity && cities[clickedCityId]);
   if (switchingCity) {
     currentCity = clickedCityId;
-    analyticsCityId = clickedCityId;
-    forecastCityId = clickedCityId;
     const citySelect = document.getElementById('citySelect');
     if (citySelect) citySelect.value = clickedCityId;
     updateMapCityName();
@@ -1074,6 +1095,7 @@ function selectIncident(featureKey, { toggle = false, keyboard = false } = {}) {
   renderIncidentList();
   if (switchingCity) {
     loadDashboardData(clickedCityId, { showListSkeleton: true });
+    loadWeatherChipForCity(clickedCityId);
     showCitySwitchToast(cities[clickedCityId]?.name || clickedCityId);
   }
 
@@ -1357,10 +1379,8 @@ function switchDashboardView(view) {
       resetRefreshTimer();
     }
   } else if (isAnalytics) {
-    analyticsCityId = currentCity;
     loadTrendsData(analyticsCityId);
   } else if (isForecast) {
-    forecastCityId = currentCity;
     loadForecastTabData(forecastCityId);
   }
 }
@@ -1382,6 +1402,10 @@ function showCitySwitchToast(cityName) {
 
 async function loadTrendsData(cityId) {
   analyticsCityId = cityId;
+  const analyticsSelect = document.getElementById('analyticsCitySelect');
+  if (analyticsSelect && analyticsSelect.value !== cityId) {
+    analyticsSelect.value = cityId;
+  }
   const reqId = ++trendsRequestSequence;
   const cityMeta = cities[cityId];
   const labelText = cityMeta ? `· ${cityMeta.name}` : `· ${cityId}`;
@@ -1441,6 +1465,10 @@ async function loadWeatherChipForCity(cityId) {
 
 async function loadForecastTabData(cityId) {
   forecastCityId = cityId;
+  const forecastSelect = document.getElementById('forecastCitySelect');
+  if (forecastSelect && forecastSelect.value !== cityId) {
+    forecastSelect.value = cityId;
+  }
   const reqId = ++forecastRequestSequence;
 
   try {
