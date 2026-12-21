@@ -447,11 +447,11 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
         self.assertEqual(trends_resp.json()["data"]["lifecycle"], sample_lifecycle)
 
-    def test_index_html_streamlined_ui_and_v810_assets(self):
+    def test_index_html_streamlined_ui_and_v811_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.10", html)
+        self.assertIn("/static/app.js?v=8.11", html)
         for expected_id in (
             "tabForecast",
             "forecastView",
