@@ -260,23 +260,51 @@ class WebApiTests(unittest.TestCase):
         sample_weather = {
             "city_id": "HAN",
             "temp_c": 26.5,
+            "feels_like_c": 27.0,
+            "humidity_pct": 86,
+            "pressure_hpa": 1012,
+            "clouds_pct": 75,
+            "wind_speed_ms": 2.1,
+            "visibility_m": 10000,
             "rain_1h_mm": 0.0,
             "weather_main": "Clouds",
             "weather_desc": "mây rải rác",
+            "forecast_rain_3h_mm": 1.2,
+            "forecast_temp_3h_c": 25.0,
         }
         sample_forecast = {
             "points": [
                 {
-                    "forecast_for_vn": "2026-12-20 22:00:00",
+                    "forecast_for_vn": "2026-12-20 22:00",
+                    "hour_label": "22:00",
                     "horizon_hours": 1,
                     "predicted_incidents": 85.0,
                     "predicted_avg_delay_minutes": 4.2,
                     "risk_level": "Cao",
+                    "weather_impact_note": "Mưa nhẹ có thể làm tăng ùn tắc ~15%",
+                    "model_type": "HistGradientBoostingRegressor",
+                    "mae_incidents": 6.4,
                 }
+            ],
+            "current": {"total_incidents": 78, "avg_delay_minutes": 3.9},
+            "model_info": {
+                "model_type": "HistGradientBoostingRegressor",
+                "training_rows": 120,
+                "mae_incidents": 6.4,
+                "rmse_incidents": 8.1,
+                "mae_delay": 0.9,
+                "trained_at_vn": "2026-12-20 03:05",
+            },
+            "factors": [
+                {"key": "rush_hour", "label": "Khung giờ cao điểm", "score": 85, "value_text": "18:00 (Cao điểm)", "level": "high"},
+                {"key": "rain_now", "label": "Lượng mưa hiện tại", "score": 5, "value_text": "0.0 mm/h", "level": "low"},
+                {"key": "rain_3h", "label": "Dự báo mưa 3h tới", "score": 45, "value_text": "1.2 mm/3h", "level": "medium"},
+                {"key": "visibility", "label": "Tầm nhìn ngang", "score": 10, "value_text": "10.0 km", "level": "low"},
+                {"key": "congestion_now", "label": "Mật độ ùn tắc hiện tại", "score": 74, "value_text": "78 điểm · 3.9 phút", "level": "high"},
             ],
             "model_type": "HistGradientBoostingRegressor",
             "mae_incidents": 6.4,
-            "weather_impact_note": "Thời tiết khô ráo, ít ảnh hưởng giao thông",
+            "weather_impact_note": "Mưa nhẹ có thể làm tăng ùn tắc ~15%",
             "risk_level": "Cao",
         }
         with patch.object(server, "ensure_weather_fresh") as mock_fresh, \
@@ -288,8 +316,9 @@ class WebApiTests(unittest.TestCase):
         mock_weather.assert_called_once_with("HAN")
         mock_fc.assert_called_once_with("HAN")
         self.assertEqual(response.status_code, 200)
+        body = response.json()
         self.assertEqual(
-            response.json(),
+            body,
             {
                 "status": "success",
                 "city_id": "HAN",
@@ -299,6 +328,11 @@ class WebApiTests(unittest.TestCase):
                 },
             },
         )
+        self.assertEqual(body["data"]["weather"]["pressure_hpa"], 1012)
+        self.assertEqual(body["data"]["weather"]["clouds_pct"], 75)
+        self.assertEqual(body["data"]["forecast"]["current"]["total_incidents"], 78)
+        self.assertEqual(body["data"]["forecast"]["model_info"]["training_rows"], 120)
+        self.assertEqual(len(body["data"]["forecast"]["factors"]), 5)
 
     def test_trends_endpoint_returns_hourly_and_city_comparison(self):
         sample_hourly = [
@@ -411,21 +445,30 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
         self.assertEqual(trends_resp.json()["data"]["lifecycle"], sample_lifecycle)
 
-    def test_index_html_streamlined_ui_and_v88_assets(self):
+    def test_index_html_streamlined_ui_and_v89_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.text
-        self.assertIn("/static/app.js?v=8.8", html)
-        self.assertIn("mapWeatherChip", html)
-        self.assertIn("mlForecastBanner", html)
-        self.assertIn("lifecycleSummaryBar", html)
-        self.assertIn("lcMttc", html)
-        self.assertIn("severityChart", html)
-        self.assertIn("topRoadsChart", html)
-        self.assertIn("btnAnalyticsAll", html)
-        self.assertIn("tabAnalytics", html)
-        for removed_id in ('id="btnToggleFlow"', 'id="dataStatus"', 'id="refreshTimer"', 'id="btnRefresh"', 'id="kpiTime"'):
+        self.assertIn("/static/app.js?v=8.9", html)
+        for expected_id in (
+            "tabForecast",
+            "forecastView",
+            "mlForecastChart",
+            "mlImpactChart",
+            "forecastCardsGrid",
+            "forecastWeatherBar",
+            "mapWeatherChip",
+            "lifecycleSummaryBar",
+            "lcMttc",
+            "severityChart",
+            "topRoadsChart",
+            "btnAnalyticsAll",
+            "tabAnalytics",
+        ):
+            self.assertIn(expected_id, html)
+        for removed_id in ('id="mlForecastBanner"', 'id="btnToggleFlow"', 'id="dataStatus"', 'id="refreshTimer"', 'id="btnRefresh"', 'id="kpiTime"'):
             self.assertNotIn(removed_id, html)
+        self.assertNotIn("mlForecastBanner", html)
 
     def test_static_app_js_removes_flow_tile_overlay(self):
         response = self.client.get("/static/app.js")

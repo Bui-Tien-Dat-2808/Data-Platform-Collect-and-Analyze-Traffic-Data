@@ -7,8 +7,10 @@ import os
 import json
 import logging
 import threading
+from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional, Callable, TypeVar
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 import psycopg2
 from psycopg2 import pool
 from psycopg2.extras import RealDictCursor
@@ -863,6 +865,8 @@ def get_city_weather(city_id: str) -> Optional[Dict[str, Any]]:
             ROUND(temp_c::NUMERIC, 1)::FLOAT AS temp_c,
             ROUND(feels_like_c::NUMERIC, 1)::FLOAT AS feels_like_c,
             humidity_pct,
+            pressure_hpa,
+            clouds_pct,
             ROUND(wind_speed_ms::NUMERIC, 1)::FLOAT AS wind_speed_ms,
             visibility_m,
             ROUND(COALESCE(rain_1h_mm, 0)::NUMERIC, 1)::FLOAT AS rain_1h_mm,
@@ -891,16 +895,233 @@ def get_city_weather(city_id: str) -> Optional[Dict[str, Any]]:
     return _run_query(_query)
 
 
+def _classify_forecast_risk(pred_inc: float, pred_delay: float, is_all: bool) -> str:
+    """Classify congestion risk level consistently across single-city and ALL modes."""
+    if is_all:
+        if pred_inc >= 400 or pred_delay >= 8.0:
+            return "Rất cao"
+        if pred_inc >= 220 or pred_delay >= 6.0:
+            return "Cao"
+        if pred_inc >= 80 or pred_delay >= 4.0:
+            return "Trung bình"
+        return "Thấp"
+    if pred_inc >= 120 or pred_delay >= 8.0:
+        return "Rất cao"
+    if pred_inc >= 50 or pred_delay >= 6.0:
+        return "Cao"
+    if pred_inc >= 15 or pred_delay >= 3.5:
+        return "Trung bình"
+    return "Thấp"
+
+
+def _rush_multiplier(hour_vn: int) -> float:
+    """Return diurnal traffic multiplier for a Vietnam local hour."""
+    if hour_vn in (7, 8, 9, 17, 18, 19):
+        return 1.25
+    if hour_vn in (0, 1, 2, 3, 4, 5):
+        return 0.65
+    return 1.0
+
+
+def _build_live_fallback_forecast_points(
+    normalized_id: str,
+    current_inc: int,
+    current_delay: float,
+    weather_row: Optional[Dict[str, Any]],
+    vn_now: datetime,
+) -> List[Dict[str, Any]]:
+    """Compute deterministic +1h..+3h weather-weighted forecast points on the fly."""
+    is_all = normalized_id == "ALL"
+    base_hour = vn_now.replace(minute=0, second=0, microsecond=0)
+    cur_rush = _rush_multiplier(base_hour.hour)
+
+    rain_now = float((weather_row or {}).get("rain_1h_mm") or 0.0)
+    rain_3h = float((weather_row or {}).get("forecast_rain_3h_mm") or 0.0)
+    vis_m = (weather_row or {}).get("visibility_m")
+    vis_km = (float(vis_m) / 1000.0) if vis_m is not None else 10.0
+
+    points: List[Dict[str, Any]] = []
+    for horizon in (1, 2, 3):
+        target_vn = base_hour + timedelta(hours=horizon)
+        target_rush = _rush_multiplier(target_vn.hour)
+        rain_val = rain_now if horizon == 1 and rain_now > rain_3h else max(rain_now, rain_3h)
+
+        if rain_val >= 5.0:
+            weather_mult = 1.35
+            rain_note = "Mưa lớn có thể làm tăng ùn tắc ~35%"
+        elif rain_val >= 1.0:
+            weather_mult = 1.15
+            rain_note = "Mưa nhẹ có thể làm tăng ùn tắc ~15%"
+        else:
+            weather_mult = 1.0
+            rain_note = "Thời tiết khô ráo, ít ảnh hưởng giao thông"
+
+        if vis_km < 3.0:
+            weather_mult += 0.10
+            rain_note = f"{rain_note}; tầm nhìn giảm ({vis_km:.1f} km)"
+
+        if target_vn.hour in (7, 8, 9, 17, 18, 19):
+            note = f"Khung giờ cao điểm; {rain_note.lower()}"
+        else:
+            note = rain_note
+
+        scale = (target_rush / cur_rush) * weather_mult
+        pred_inc = round(max(0.0, float(current_inc) * scale), 1)
+        delay_scale = (0.85 + 0.15 * (target_rush / cur_rush)) * (1.0 + (weather_mult - 1.0) * 0.7)
+        pred_delay = round(max(0.0, float(current_delay) * delay_scale), 1)
+        risk = _classify_forecast_risk(pred_inc, pred_delay, is_all=is_all)
+
+        points.append({
+            "forecast_for_vn": target_vn.strftime("%Y-%m-%d %H:%M"),
+            "hour_label": target_vn.strftime("%H:00"),
+            "horizon_hours": horizon,
+            "predicted_incidents": pred_inc,
+            "predicted_avg_delay_minutes": pred_delay,
+            "risk_level": risk,
+            "weather_impact_note": note,
+            "model_type": "baseline_weather_weighted",
+            "mae_incidents": None,
+        })
+    return points
+
+
+def _build_ml_impact_factors(
+    current_inc: int,
+    current_delay: float,
+    weather_row: Optional[Dict[str, Any]],
+    vn_now: datetime,
+    is_all: bool,
+) -> List[Dict[str, Any]]:
+    """Build 5 structured impact drivers (0-100) for #mlImpactChart."""
+    next_hour = (vn_now + timedelta(hours=1)).hour
+    if next_hour in (7, 8, 9, 17, 18, 19) or vn_now.hour in (7, 8, 9, 17, 18, 19):
+        rush_score, rush_level = 85, "high"
+        rush_text = f"{next_hour:02d}:00 (Cao điểm)"
+    elif next_hour in (6, 10, 16, 20):
+        rush_score, rush_level = 50, "medium"
+        rush_text = f"{next_hour:02d}:00 (Chuyển giao)"
+    else:
+        rush_score, rush_level = 20, "low"
+        rush_text = f"{next_hour:02d}:00 (Ngoài cao điểm)"
+
+    if weather_row:
+        rain_now = float(weather_row.get("rain_1h_mm") or 0.0)
+        rain_3h = float(weather_row.get("forecast_rain_3h_mm") or 0.0)
+        vis_m = weather_row.get("visibility_m")
+        vis_km = (float(vis_m) / 1000.0) if vis_m is not None else 10.0
+
+        if rain_now >= 5.0:
+            rnow_score, rnow_level = min(100, int(68 + rain_now * 4)), "high"
+        elif rain_now >= 1.0:
+            rnow_score, rnow_level = min(70, int(35 + rain_now * 7)), "medium"
+        elif rain_now > 0:
+            rnow_score, rnow_level = 25, "low"
+        else:
+            rnow_score, rnow_level = 5, "low"
+        rnow_text = f"{rain_now:.1f} mm/h"
+
+        if rain_3h >= 5.0:
+            r3_score, r3_level = min(100, int(70 + rain_3h * 3)), "high"
+        elif rain_3h >= 1.0:
+            r3_score, r3_level = min(70, int(38 + rain_3h * 6)), "medium"
+        elif rain_3h > 0:
+            r3_score, r3_level = 25, "low"
+        else:
+            r3_score, r3_level = 5, "low"
+        r3_text = f"{rain_3h:.1f} mm/3h"
+
+        if vis_km < 2.0:
+            vis_score, vis_level = 85, "high"
+        elif vis_km < 5.0:
+            vis_score, vis_level = 55, "medium"
+        elif vis_km < 8.0:
+            vis_score, vis_level = 30, "medium"
+        else:
+            vis_score, vis_level = 10, "low"
+        vis_text = f"{vis_km:.1f} km"
+    else:
+        rnow_score, rnow_level, rnow_text = 0, "low", "Chưa có dữ liệu"
+        r3_score, r3_level, r3_text = 0, "low", "Chưa có dữ liệu"
+        vis_score, vis_level, vis_text = 0, "low", "Chưa có dữ liệu"
+
+    raw_cong = (current_inc * (0.16 if is_all else 0.70)) + (current_delay * 5.0)
+    cong_score = max(0, min(100, int(round(raw_cong))))
+    cong_level = "high" if cong_score >= 65 else ("medium" if cong_score >= 35 else "low")
+    cong_text = f"{current_inc} điểm · {current_delay:.1f} phút"
+
+    return [
+        {"key": "rush_hour", "label": "Khung giờ cao điểm", "score": rush_score, "value_text": rush_text, "level": rush_level},
+        {"key": "rain_now", "label": "Lượng mưa hiện tại", "score": rnow_score, "value_text": rnow_text, "level": rnow_level},
+        {"key": "rain_3h", "label": "Dự báo mưa 3h tới", "score": r3_score, "value_text": r3_text, "level": r3_level},
+        {"key": "visibility", "label": "Tầm nhìn ngang", "score": vis_score, "value_text": vis_text, "level": vis_level},
+        {"key": "congestion_now", "label": "Mật độ ùn tắc hiện tại", "score": cong_score, "value_text": cong_text, "level": cong_level},
+    ]
+
+
 def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
-    """Retrieve upcoming +1h..+3h ML congestion forecast from pred_traffic_forecast."""
+    """
+    Retrieve upcoming +1h..+3h ML congestion forecast, live current snapshot,
+    model metrics, and 5 structured weather/traffic impact drivers.
+    Falls back cleanly to live weather-weighted baseline when pred_traffic_forecast
+    has no upcoming rows for city_id.
+    """
     normalized_id = str(city_id).strip().upper()
-    empty_result: Dict[str, Any] = {
-        "points": [],
-        "model_type": None,
-        "mae_incidents": None,
-        "weather_impact_note": None,
-        "risk_level": None,
-    }
+    is_all = normalized_id == "ALL"
+
+    current_query = """
+        WITH latest_per_city AS (
+            SELECT city_id, MAX(fetched_at_utc) AS max_utc
+            FROM fact_traffic_incidents
+            WHERE (%s = 'ALL' OR city_id = %s)
+            GROUP BY city_id
+        )
+        SELECT
+            COUNT(DISTINCT f.incident_id)::INT AS total_incidents,
+            ROUND(COALESCE(AVG(f.delay_minutes), 0)::NUMERIC, 1)::FLOAT AS avg_delay_minutes
+        FROM latest_per_city l
+        JOIN fact_traffic_incidents f
+          ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc;
+    """
+
+    weather_single_query = """
+        SELECT
+            ROUND(COALESCE(rain_1h_mm, 0)::NUMERIC, 1)::FLOAT AS rain_1h_mm,
+            ROUND(COALESCE(forecast_rain_3h_mm, 0)::NUMERIC, 1)::FLOAT AS forecast_rain_3h_mm,
+            visibility_m
+        FROM stg_weather_observations
+        WHERE city_id = %s
+        ORDER BY observed_at_utc DESC
+        LIMIT 1;
+    """
+
+    weather_all_query = """
+        WITH latest_w AS (
+            SELECT DISTINCT ON (city_id)
+                rain_1h_mm,
+                forecast_rain_3h_mm,
+                visibility_m
+            FROM stg_weather_observations
+            ORDER BY city_id ASC, observed_at_utc DESC
+        )
+        SELECT
+            ROUND(COALESCE(AVG(rain_1h_mm), 0)::NUMERIC, 1)::FLOAT AS rain_1h_mm,
+            ROUND(COALESCE(AVG(forecast_rain_3h_mm), 0)::NUMERIC, 1)::FLOAT AS forecast_rain_3h_mm,
+            ROUND(COALESCE(AVG(visibility_m), 10000)::NUMERIC, 0)::INT AS visibility_m
+        FROM latest_w;
+    """
+
+    model_metrics_query = """
+        SELECT
+            model_type,
+            training_rows::INT AS training_rows,
+            ROUND(mae_incidents::NUMERIC, 2)::FLOAT AS mae_incidents,
+            ROUND(rmse_incidents::NUMERIC, 2)::FLOAT AS rmse_incidents,
+            ROUND(mae_delay::NUMERIC, 2)::FLOAT AS mae_delay,
+            TO_CHAR(trained_at_utc AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI') AS trained_at_vn
+        FROM ml_model_metrics
+        ORDER BY trained_at_utc DESC
+        LIMIT 1;
+    """
 
     single_city_query = """
         WITH latest_per_horizon AS (
@@ -967,16 +1188,67 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
 
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT to_regclass('public.pred_traffic_forecast') IS NOT NULL AS exists;")
-            if not bool((cur.fetchone() or {}).get("exists")):
-                return dict(empty_result)
-            if normalized_id == "ALL":
-                cur.execute(all_cities_query)
-            else:
-                cur.execute(single_city_query, (normalized_id,))
-            rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(current_query, (normalized_id, normalized_id))
+            cur_row = cur.fetchone() or {}
+            current_inc = int(cur_row.get("total_incidents") or 0)
+            current_delay = float(cur_row.get("avg_delay_minutes") or 0.0)
+            current_payload = {
+                "total_incidents": current_inc,
+                "avg_delay_minutes": current_delay,
+            }
+
+            cur.execute(
+                """
+                SELECT
+                    to_regclass('public.pred_traffic_forecast') IS NOT NULL AS has_pred,
+                    to_regclass('public.stg_weather_observations') IS NOT NULL AS has_weather,
+                    to_regclass('public.ml_model_metrics') IS NOT NULL AS has_metrics;
+                """
+            )
+            tables = cur.fetchone() or {}
+
+            weather_row: Optional[Dict[str, Any]] = None
+            if bool(tables.get("has_weather")):
+                if is_all:
+                    cur.execute(weather_all_query)
+                else:
+                    cur.execute(weather_single_query, (normalized_id,))
+                w_res = cur.fetchone()
+                if w_res:
+                    weather_row = dict(w_res)
+
+            model_info: Optional[Dict[str, Any]] = None
+            if bool(tables.get("has_metrics")):
+                cur.execute(model_metrics_query)
+                m_res = cur.fetchone()
+                if m_res:
+                    model_info = dict(m_res)
+
+            rows: List[Dict[str, Any]] = []
+            if bool(tables.get("has_pred")):
+                if is_all:
+                    cur.execute(all_cities_query)
+                else:
+                    cur.execute(single_city_query, (normalized_id,))
+                rows = [dict(r) for r in cur.fetchall()]
+
+            vn_now = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
             if not rows:
-                return dict(empty_result)
+                rows = _build_live_fallback_forecast_points(
+                    normalized_id=normalized_id,
+                    current_inc=current_inc,
+                    current_delay=current_delay,
+                    weather_row=weather_row,
+                    vn_now=vn_now,
+                )
+
+            factors = _build_ml_impact_factors(
+                current_inc=current_inc,
+                current_delay=current_delay,
+                weather_row=weather_row,
+                vn_now=vn_now,
+                is_all=is_all,
+            )
 
             risk_rank = {"Thấp": 1, "Trung bình": 2, "Cao": 3, "Rất cao": 4}
             peak_row = max(rows, key=lambda r: risk_rank.get(str(r.get("risk_level") or ""), 0))
@@ -987,6 +1259,9 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
                 "mae_incidents": first.get("mae_incidents"),
                 "weather_impact_note": peak_row.get("weather_impact_note") or first.get("weather_impact_note"),
                 "risk_level": peak_row.get("risk_level") or first.get("risk_level"),
+                "current": current_payload,
+                "model_info": model_info,
+                "factors": factors,
             }
 
     return _run_query(_query)
