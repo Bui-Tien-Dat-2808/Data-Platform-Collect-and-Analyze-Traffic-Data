@@ -23,6 +23,7 @@ let allMapIncidents = [];
 let listFeatures = [];
 let mapFeatures = [];
 let focusedId = null;
+let pendingFocusPopupKey = null;
 let lastOverlayClickAt = 0;
 let requestSequence = 0;
 let weatherRequestSequence = 0;
@@ -341,6 +342,7 @@ function initMap() {
     mapElement.addEventListener('click', (event) => {
       if (event.target.closest('[data-popup-close]')) {
         event.stopPropagation();
+        pendingFocusPopupKey = null;
         closeIncidentPopups();
       }
     });
@@ -384,6 +386,15 @@ function initMap() {
   map.addListener('click', () => {
     if (focusedId !== null && Date.now() - lastOverlayClickAt > 250) {
       clearFocusedIncident({ resetCamera: false });
+    }
+  });
+
+  map.addListener('idle', () => {
+    if (focusedId !== null && activeCameraAnimId === null) {
+      const cam = getCurrentCameraState();
+      if (cam && cam.zoom <= 11.5) {
+        clearFocusedIncident({ resetCamera: false });
+      }
     }
   });
 
@@ -585,6 +596,7 @@ function setupEventListeners() {
     analyticsCityId = currentCity;
     forecastCityId = currentCity;
     focusedId = null;
+    pendingFocusPopupKey = null;
     closeIncidentPopups();
     const city = cities[currentCity];
     updateMapCityName();
@@ -630,6 +642,7 @@ function setupEventListeners() {
     document.getElementById(elementId).addEventListener('click', () => {
       activeCategory = key;
       focusedId = null;
+      pendingFocusPopupKey = null;
       closeIncidentPopups();
       Object.entries(chipBindings).forEach(([buttonId, category]) => {
         document.getElementById(buttonId).setAttribute('aria-pressed', String(category === activeCategory));
@@ -1115,10 +1128,13 @@ function renderIncidents(incidents, mapIncidents = null) {
   }
 
   applyFocus();
-  if (focusedId !== null && popupWasOpen) {
+  if (focusedId !== null && (popupWasOpen || pendingFocusPopupKey === focusedId) && activeCameraAnimId === null) {
     const focused = mapFeatures.find(({ item }) => getFeatureKey(item) === focusedId)
       || listFeatures.find(({ item }) => getFeatureKey(item) === focusedId);
-    if (focused) openIncidentPopup(focused);
+    if (focused) {
+      openIncidentPopup(focused);
+      pendingFocusPopupKey = null;
+    }
   }
   renderIncidentList();
 }
@@ -1178,10 +1194,26 @@ function selectIncident(featureKey, { toggle = false, keyboard = false } = {}) {
     return;
   }
 
+  const clickedCityId = String(selected.item?.city_id || '').trim().toUpperCase();
+  const switchingCity = Boolean(clickedCityId && clickedCityId !== currentCity && cities[clickedCityId]);
+  if (switchingCity) {
+    currentCity = clickedCityId;
+    analyticsCityId = clickedCityId;
+    forecastCityId = clickedCityId;
+    const citySelect = document.getElementById('citySelect');
+    if (citySelect) citySelect.value = clickedCityId;
+    updateMapCityName();
+    resetRefreshTimer();
+  }
+
   focusedId = featureKey;
+  pendingFocusPopupKey = featureKey;
   closeIncidentPopups();
   applyFocus();
   renderIncidentList();
+  if (switchingCity) {
+    loadDashboardData(clickedCityId, { showListSkeleton: true });
+  }
 
   const center = getFeatureAnchorPoint(selected);
   const fitZoom = selected.bounds ? getBoundsZoom(selected.bounds, 64) : 15.5;
@@ -1193,7 +1225,11 @@ function selectIncident(featureKey, { toggle = false, keyboard = false } = {}) {
     duration: 680,
     onComplete: () => {
       if (focusedId === featureKey) {
-        openIncidentPopup(selected);
+        const latestFeature = mapFeatures.find(({ item }) => getFeatureKey(item) === featureKey)
+          || listFeatures.find(({ item }) => getFeatureKey(item) === featureKey)
+          || selected;
+        openIncidentPopup(latestFeature);
+        pendingFocusPopupKey = null;
       }
     }
   });
@@ -1206,6 +1242,7 @@ function selectIncident(featureKey, { toggle = false, keyboard = false } = {}) {
 
 function clearFocusedIncident({ resetCamera = true } = {}) {
   focusedId = null;
+  pendingFocusPopupKey = null;
   closeIncidentPopups();
   applyFocus();
   renderIncidentList();
