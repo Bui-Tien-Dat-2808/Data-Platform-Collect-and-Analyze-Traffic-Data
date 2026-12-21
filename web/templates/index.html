@@ -7,7 +7,7 @@
   <title>Urban Traffic Intelligence | Giám sát giao thông</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="preconnect" href="https://api.map4d.vn">
-  <link rel="stylesheet" href="/static/styles.css?v=9.1">
+  <link rel="stylesheet" href="/static/styles.css?v=9.2">
 </head>
 <body>
   <a class="skip-link" href="#main">Bỏ qua điều hướng, đến nội dung chính</a>
@@ -176,32 +176,32 @@
     </div>
 
     <section id="analyticsView" class="analytics-shell" hidden aria-label="Xu hướng 24 giờ và so sánh đa đô thị">
-      <div class="view-toolbar" role="region" aria-label="Bộ lọc khu vực phân tích">
+      <div class="view-toolbar" role="region" aria-label="Bộ lọc khu vực và vòng đời sự cố">
         <label for="analyticsCitySelect" class="view-toolbar-label">Khu vực phân tích</label>
+        <section id="lifecycleSummaryBar" class="lifecycle-strip" aria-label="Tổng quan vòng đời sự cố 24 giờ">
+          <div class="lifecycle-stat">
+            <span class="lifecycle-label">Sự cố ghi nhận</span>
+            <strong id="lcTotal" class="lifecycle-value">--</strong>
+          </div>
+          <div class="lifecycle-stat is-cleared">
+            <span class="lifecycle-label">Đã giải tỏa</span>
+            <strong id="lcCleared" class="lifecycle-value">--</strong>
+          </div>
+          <div class="lifecycle-stat is-active">
+            <span class="lifecycle-label">Đang diễn ra</span>
+            <strong id="lcActive" class="lifecycle-value">--</strong>
+          </div>
+          <div class="lifecycle-stat is-mttc">
+            <span class="lifecycle-label">Giải tỏa TB (MTTC)</span>
+            <strong id="lcMttc" class="lifecycle-value">--</strong>
+          </div>
+        </section>
         <div class="select-wrap">
           <select id="analyticsCitySelect" class="city-select city-select-compact" name="analytics-city" autocomplete="off">
             <option value="ALL" selected>Toàn quốc (Việt Nam)</option>
           </select>
         </div>
       </div>
-      <section id="lifecycleSummaryBar" class="lifecycle-strip" aria-label="Tổng quan vòng đời sự cố 24 giờ">
-        <div class="lifecycle-stat">
-          <span class="lifecycle-label">Sự cố ghi nhận</span>
-          <strong id="lcTotal" class="lifecycle-value">--</strong>
-        </div>
-        <div class="lifecycle-stat is-cleared">
-          <span class="lifecycle-label">Đã giải tỏa</span>
-          <strong id="lcCleared" class="lifecycle-value">--</strong>
-        </div>
-        <div class="lifecycle-stat is-active">
-          <span class="lifecycle-label">Đang diễn ra</span>
-          <strong id="lcActive" class="lifecycle-value">--</strong>
-        </div>
-        <div class="lifecycle-stat is-mttc">
-          <span class="lifecycle-label">Giải tỏa TB (MTTC)</span>
-          <strong id="lcMttc" class="lifecycle-value">--</strong>
-        </div>
-      </section>
 
       <div class="analytics-grid">
       <section class="panel analytics-card" aria-labelledby="hourlyTrendHeading">
