@@ -1137,7 +1137,7 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
                 generated_at_utc
             FROM pred_traffic_forecast
             WHERE city_id = %s
-              AND forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '30 minutes'
+              AND forecast_for_vn >= DATE_TRUNC('hour', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') + INTERVAL '1 hour'
             ORDER BY horizon_hours ASC, generated_at_utc DESC
         )
         SELECT
@@ -1168,7 +1168,7 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
                 mae_incidents,
                 generated_at_utc
             FROM pred_traffic_forecast
-            WHERE forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '30 minutes'
+            WHERE forecast_for_vn >= DATE_TRUNC('hour', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') + INTERVAL '1 hour'
             ORDER BY city_id ASC, horizon_hours ASC, generated_at_utc DESC
         )
         SELECT
@@ -1233,14 +1233,24 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
                 rows = [dict(r) for r in cur.fetchall()]
 
             vn_now = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
-            if not rows:
-                rows = _build_live_fallback_forecast_points(
+            by_horizon: Dict[int, Dict[str, Any]] = {}
+            for row in rows:
+                h_val = row.get("horizon_hours")
+                if h_val is not None and int(h_val) in (1, 2, 3):
+                    by_horizon.setdefault(int(h_val), row)
+
+            if len(by_horizon) < 3:
+                fallback_points = _build_live_fallback_forecast_points(
                     normalized_id=normalized_id,
                     current_inc=current_inc,
                     current_delay=current_delay,
                     weather_row=weather_row,
                     vn_now=vn_now,
                 )
+                fb_by_horizon = {int(pt["horizon_hours"]): pt for pt in fallback_points}
+                rows = [by_horizon.get(h) or fb_by_horizon[h] for h in (1, 2, 3)]
+            else:
+                rows = [by_horizon[h] for h in (1, 2, 3)]
 
             factors = _build_ml_impact_factors(
                 current_inc=current_inc,
@@ -1253,10 +1263,12 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
             risk_rank = {"Thấp": 1, "Trung bình": 2, "Cao": 3, "Rất cao": 4}
             peak_row = max(rows, key=lambda r: risk_rank.get(str(r.get("risk_level") or ""), 0))
             first = rows[0]
+            ml_rows = [r for r in rows if "hist" in str(r.get("model_type") or "").lower()]
+            rep_row = ml_rows[0] if ml_rows else first
             return {
                 "points": rows,
-                "model_type": first.get("model_type"),
-                "mae_incidents": first.get("mae_incidents"),
+                "model_type": rep_row.get("model_type"),
+                "mae_incidents": rep_row.get("mae_incidents"),
                 "weather_impact_note": peak_row.get("weather_impact_note") or first.get("weather_impact_note"),
                 "risk_level": peak_row.get("risk_level") or first.get("risk_level"),
                 "current": current_payload,
