@@ -7,7 +7,7 @@
   <title>Urban Traffic Intelligence | Giám sát giao thông</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="preconnect" href="https://api.map4d.vn">
-  <link rel="stylesheet" href="/static/styles.css?v=9.0">
+  <link rel="stylesheet" href="/static/styles.css?v=9.1">
 </head>
 <body>
   <a class="skip-link" href="#main">Bỏ qua điều hướng, đến nội dung chính</a>
@@ -26,21 +26,6 @@
       </div>
     </div>
     <div class="topbar-controls">
-      <div class="select-wrap">
-        <label class="sr-only" for="citySelect">Chọn khu vực hoặc tỉnh thành</label>
-        <select id="citySelect" class="city-select" name="city" autocomplete="off">
-          <option value="ALL">Toàn quốc (Việt Nam)</option>
-          <optgroup label="Miền Bắc">
-            <option value="HAN" selected>Hà Nội</option>
-          </optgroup>
-          <optgroup label="Miền Trung">
-            <option value="DAD">Đà Nẵng</option>
-          </optgroup>
-          <optgroup label="Miền Nam">
-            <option value="SGN">TP. Hồ Chí Minh</option>
-          </optgroup>
-        </select>
-      </div>
       <div class="view-tabs" role="tablist" aria-label="Chế độ hiển thị">
         <button id="tabLiveMap" class="view-tab" type="button" role="tab" aria-selected="true" aria-controls="liveMapView">Bản đồ trực tiếp</button>
         <button id="tabAnalytics" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="analyticsView">Xu hướng 24h &amp; So sánh</button>
@@ -86,7 +71,22 @@
           <div class="map-heading-copy">
             <div class="map-heading-title">
               <h3 id="mapHeading">Bản đồ giao thông</h3>
-              <span id="mapCityName" class="map-city"></span>
+              <span id="mapCityName" class="map-city sr-only"></span>
+              <div class="select-wrap">
+                <label class="sr-only" for="citySelect">Chọn khu vực hoặc tỉnh thành</label>
+                <select id="citySelect" class="city-select city-select-compact" name="city" autocomplete="off">
+                  <option value="ALL" selected>Toàn quốc (Việt Nam)</option>
+                  <optgroup label="Miền Bắc">
+                    <option value="HAN">Hà Nội</option>
+                  </optgroup>
+                  <optgroup label="Miền Trung">
+                    <option value="DAD">Đà Nẵng</option>
+                  </optgroup>
+                  <optgroup label="Miền Nam">
+                    <option value="SGN">TP. Hồ Chí Minh</option>
+                  </optgroup>
+                </select>
+              </div>
               <span id="mapWeatherChip" class="weather-chip" hidden aria-live="polite">
                 <span class="weather-chip-main">
                   <span id="mapWeatherIcon" class="weather-chip-icon" aria-hidden="true"></span>
@@ -176,6 +176,14 @@
     </div>
 
     <section id="analyticsView" class="analytics-shell" hidden aria-label="Xu hướng 24 giờ và so sánh đa đô thị">
+      <div class="view-toolbar" role="region" aria-label="Bộ lọc khu vực phân tích">
+        <label for="analyticsCitySelect" class="view-toolbar-label">Khu vực phân tích</label>
+        <div class="select-wrap">
+          <select id="analyticsCitySelect" class="city-select city-select-compact" name="analytics-city" autocomplete="off">
+            <option value="ALL" selected>Toàn quốc (Việt Nam)</option>
+          </select>
+        </div>
+      </div>
       <section id="lifecycleSummaryBar" class="lifecycle-strip" aria-label="Tổng quan vòng đời sự cố 24 giờ">
         <div class="lifecycle-stat">
           <span class="lifecycle-label">Sự cố ghi nhận</span>
@@ -277,6 +285,12 @@
           <div class="map-heading-title">
             <h2 id="forecastHeading" class="forecast-title">Dự báo ùn tắc ML</h2>
           </div>
+          <div class="select-wrap">
+            <label class="sr-only" for="forecastCitySelect">Chọn khu vực dự báo</label>
+            <select id="forecastCitySelect" class="city-select city-select-compact" name="forecast-city" autocomplete="off">
+              <option value="ALL" selected>Toàn quốc (Việt Nam)</option>
+            </select>
+          </div>
         </div>
         <div id="forecastWeatherBar" class="forecast-weather-bar" hidden aria-label="Bối cảnh thời tiết hiện tại và dự báo 3 giờ tới"></div>
       </section>
@@ -318,6 +332,6 @@
   </main>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-  <script type="module" src="/static/app.js?v=9.0"></script>
+  <script type="module" src="/static/app.js?v=9.1"></script>
 </body>
 </html>
