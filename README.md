@@ -75,7 +75,7 @@ flowchart LR
 - **Streamlined 3-Tab GIS Dashboard ([`web/server.py`](web/server.py), [`web/static/app.js`](web/static/app.js)):**
   - **Live Map Tab (`Bản đồ trực tiếp`):** Clean full-bleed Map4D view (without map control clutter), rich inline OpenWeatherMap detail strip (`#mapWeatherChip`: temp, feels-like, humidity, rain 1h, wind, visibility + pressure/clouds/3h forecast tooltip) alongside right-aligned hotspot, 3 balanced KPI cards, Vietnamese-localized incident categories & severity badges, polyline-anchored focus pulse & popup (`getFeatureAnchorPoint`), preserved Top list ranking, nationwide zoom-out overlays, and stay-in-place background/Escape unfocus.
   - **Analytics Tab (`Xu hướng 24h & So sánh`):** MTTC Incident Lifecycle summary strip (`#lifecycleSummaryBar`) + **2×2 4-chart grid**: pure 24h observed Smooth Gradient Area & Delay Chart (`#hourlyTrendChart`), Multi-City Comparison Bar Chart & Interactive Drilldown List, 6-Tier Severity Breakdown, and Top 5 Most Congested Roads.
-  - **ML Forecast Tab (`Dự báo ùn tắc ML`):** Dedicated forecasting workspace featuring weather context + 3h outlook (`#forecastWeatherBar`), `+1h`/`+2h`/`+3h` horizon cards (`#forecastCardsGrid`), mixed `0h → +3h` Bar + Line chart (`#mlForecastChart`), 5-driver impact breakdown (`#mlImpactChart`), and live weather-weighted fallback across all 63 provinces.
+  - **ML Forecast Tab (`Dự báo ùn tắc ML`):** Streamlined header (without redundant city chip, model metrics, or risk badges), displaying current + 3h OpenWeatherMap context (`#forecastWeatherBar`), 3 hourly forecast cards (`+1h`/`+2h`/`+3h`) driven by a 24-hour Vietnam diurnal traffic curve blended with historical hourly averages and weather weighting, `#mlForecastChart` (`0h → +3h`), and `#mlImpactChart` (5 driver factors).
 - **Quota, Jitter & Pool Resilience:**
   - **Day/Night Adaptive Quota:** Incidents every 5m day / 30m night + Flow every 15m day / 30m night = **`1,746` TomTom req/day** (under the `2,500 req/day` free limit, reserving headroom for Tier-2 on-demand lookups); Weather runs every 30m day / 60m night via `OPENWEATHER_API_KEY` (0 impact on TomTom quota).
   - **Jitter-Proof Cloud Scheduling:** [`scripts/run_cloud_pipeline.py`](scripts/run_cloud_pipeline.py) uses Tier-1 PostgreSQL watermarks (`pipeline_maintenance_log`) so GitHub Actions cron jitter never skips 15-minute Flow runs, 30-minute Weather/ML runs, or daily `prune_old_snapshots.py` / ML retrain jobs.
@@ -94,7 +94,7 @@ flowchart LR
 | `/api/cities` | `GET` | Returns all 63 Vietnamese provinces grouped with `region` and `tier` |
 | `/api/dashboard` | `GET` | Composite payload (`kpi`, `incidents`, `map_incidents`, `distribution`) with single `ensure_city_fresh()` |
 | `/api/trends` | `GET` | 24h deduplicated hourly series, multi-city comparison, 6-tier severity breakdown, top 5 roads & MTTC lifecycle summary |
-| `/api/weather-forecast` | `GET` | Returns current weather (`pressure_hpa`, `clouds_pct`, 30m on-demand cache) & `+1h..+3h` ML forecast (`current`, `points`, `model_info`, `factors`, with live weather-weighted fallback across 63 provinces) |
+| `/api/weather-forecast` | `GET` | Returns current weather (`pressure_hpa`, `clouds_pct`, 30m on-demand cache) & `+1h..+3h` ML forecast (`current`, `points` blended from 24h diurnal curve + historical hourly averages + weather, `factors`, `model_info`) |
 | `/api/incidents`, `/api/kpi`, `/api/distribution` | `GET` | Granular per-city / `ALL` endpoints (backward-compatible) |
 
 ---
