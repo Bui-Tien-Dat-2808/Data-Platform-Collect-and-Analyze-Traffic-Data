@@ -447,11 +447,14 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
         self.assertEqual(trends_resp.json()["data"]["lifecycle"], sample_lifecycle)
 
-    def test_index_html_streamlined_ui_and_v811_assets(self):
+    def test_index_html_streamlined_ui_and_v812_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
+        csp = response.headers.get("content-security-policy", "")
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("https://api.map4d.vn", csp)
         html = response.text
-        self.assertIn("/static/app.js?v=8.11", html)
+        self.assertIn("/static/app.js?v=8.12", html)
         for expected_id in (
             "tabForecast",
             "forecastView",
@@ -460,6 +463,7 @@ class WebApiTests(unittest.TestCase):
             "forecastCardsGrid",
             "forecastWeatherBar",
             "mapWeatherChip",
+            "citySwitchToast",
             "lifecycleSummaryBar",
             "lcMttc",
             "severityChart",
@@ -487,6 +491,7 @@ class WebApiTests(unittest.TestCase):
             response.headers.get("referrer-policy"),
             "strict-origin-when-cross-origin",
         )
+        self.assertIn("default-src 'self'", response.headers.get("content-security-policy", ""))
 
 
 class WebDatabaseRetryTests(unittest.TestCase):

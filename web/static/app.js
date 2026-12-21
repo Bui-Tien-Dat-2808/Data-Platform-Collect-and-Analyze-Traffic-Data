@@ -32,6 +32,7 @@ let activeCameraAnimId = null;
 let focusPulseMarker = null;
 let hoveredIncidentId = null;
 let lastDashboardRefreshAt = Date.now();
+let cityToastTimerId = null;
 const kpiNumericState = {};
 const kpiAnimFrames = {};
 
@@ -151,15 +152,6 @@ function localizeDescription(text) {
     localized = localized.replace(pattern, vi);
   });
   return localized;
-}
-
-function parseVnTimestampMs(value) {
-  if (typeof value !== 'string') return null;
-  const match = value.trim().match(/^(\d{2}):(\d{2}):(\d{2})\s+(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (!match) return null;
-  const [, hh, mm, ss, dd, mo, yyyy] = match;
-  const ms = Date.parse(`${yyyy}-${mo}-${dd}T${hh}:${mm}:${ss}+07:00`);
-  return Number.isFinite(ms) ? ms : null;
 }
 
 async function initializeDashboard() {
@@ -1213,6 +1205,7 @@ function selectIncident(featureKey, { toggle = false, keyboard = false } = {}) {
   renderIncidentList();
   if (switchingCity) {
     loadDashboardData(clickedCityId, { showListSkeleton: true });
+    showCitySwitchToast(cities[clickedCityId]?.name || clickedCityId);
   }
 
   const center = getFeatureAnchorPoint(selected);
@@ -1499,13 +1492,33 @@ function switchDashboardView(view) {
   if (analyticsView) analyticsView.hidden = !isAnalytics;
   if (forecastView) forecastView.hidden = !isForecast;
 
-  if (isAnalytics) {
+  if (isMap) {
+    if ((Date.now() - lastDashboardRefreshAt) >= REFRESH_INTERVAL_SECONDS * 1000) {
+      loadDashboardData(currentCity);
+      resetRefreshTimer();
+    }
+  } else if (isAnalytics) {
     analyticsCityId = currentCity;
     loadTrendsData(analyticsCityId);
   } else if (isForecast) {
     forecastCityId = currentCity;
     loadForecastTabData(forecastCityId);
   }
+}
+
+function showCitySwitchToast(cityName) {
+  const toastEl = document.getElementById('citySwitchToast');
+  if (!toastEl || !cityName) return;
+  if (cityToastTimerId !== null) {
+    window.clearTimeout(cityToastTimerId);
+    cityToastTimerId = null;
+  }
+  toastEl.textContent = `Đã chuyển sang ${cityName}`;
+  toastEl.hidden = false;
+  cityToastTimerId = window.setTimeout(() => {
+    toastEl.hidden = true;
+    cityToastTimerId = null;
+  }, 2400);
 }
 
 async function loadTrendsData(cityId) {
@@ -1657,14 +1670,6 @@ function renderMapWeatherChip(weather, cityId) {
   tooltipParts.push(`Dự báo 3h tới: ${fTemp}, mưa ${fRain} mm`);
   chip.title = tooltipParts.join(' · ');
   chip.hidden = false;
-}
-
-function getRiskClass(risk) {
-  const lower = String(risk || '').toLowerCase();
-  if (lower.includes('rất cao')) return 'is-critical';
-  if (lower.includes('cao')) return 'is-high';
-  if (lower.includes('trung')) return 'is-medium';
-  return 'is-low';
 }
 
 function getRiskColor(risk) {

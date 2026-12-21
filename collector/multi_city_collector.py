@@ -234,10 +234,6 @@ def run_multi_city_collector(
                 "raw_response": raw_response
             }
 
-            # Save city sample locally
-            city_file = SAMPLE_OUTPUT_DIR / f"sample_incidents_{c_id.lower()}.json"
-            save_json_atomic(city_file, city_payload)
-
             if use_direct_s3:
                 object_key = (
                     f"tomtom/incidents/city={c_id}/"
@@ -261,6 +257,8 @@ def run_multi_city_collector(
                     object_key,
                 )
             else:
+                city_file = SAMPLE_OUTPUT_DIR / f"sample_incidents_{c_id.lower()}.json"
+                save_json_atomic(city_file, city_payload)
                 publish_batch(
                     KAFKA_TOPIC_TRAFFIC_RAW,
                     f"incidents:{c_id}:{ts_str}",
@@ -283,9 +281,9 @@ def run_multi_city_collector(
     if cities and not all_city_results:
         raise RuntimeError(f"All cities failed incident collection: {', '.join(failed_cities)}")
 
-    # Save combined sample
-    combined_file = SAMPLE_OUTPUT_DIR / "sample_incidents.json"
-    save_json_atomic(combined_file, all_city_results)
+    if not use_direct_s3:
+        combined_file = SAMPLE_OUTPUT_DIR / "sample_incidents.json"
+        save_json_atomic(combined_file, all_city_results)
 
     if failed_cities:
         logger.warning(

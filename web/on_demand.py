@@ -20,7 +20,12 @@ from psycopg2.extras import execute_values
 import requests
 
 from config.constants import INCIDENT_TYPE_MAP
-from web.database import get_db_connection, release_db_connection
+from web.database import (
+    clear_nationwide_incidents_cache,
+    get_db_connection,
+    load_raw_cities_config,
+    release_db_connection,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CITIES_CONFIG_PATH = PROJECT_ROOT / "config" / "cities_config.json"
@@ -92,10 +97,8 @@ def _consume_daily_quota(now_utc: datetime) -> bool:
         return False
 
     quota_date_vn = now_utc.astimezone(VN_TZ).date()
-    conn = None
-    had_error = False
-    try:
-        conn = get_db_connection()
+
+    def _db_quota(conn):
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -120,6 +123,10 @@ def _consume_daily_quota(now_utc: datetime) -> bool:
             )
             row = cur.fetchone()
         conn.commit()
+        return row
+
+    try:
+        row = _run_db_with_retry(_db_quota)
         if row is None:
             with _quota_lock:
                 _memory_daily_quota[quota_date_vn] = limit
@@ -134,12 +141,6 @@ def _consume_daily_quota(now_utc: datetime) -> bool:
             _memory_daily_quota[quota_date_vn] = int(row[0])
         return True
     except Exception as err:
-        had_error = True
-        if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
         logger.warning(
             "Postgres on-demand quota check failed (%s); falling back to in-memory counter.",
             err,
@@ -156,12 +157,6 @@ def _consume_daily_quota(now_utc: datetime) -> bool:
                 return False
             _memory_daily_quota[quota_date_vn] = current + 1
             return True
-    finally:
-        if conn is not None:
-            try:
-                release_db_connection(conn, close=had_error)
-            except Exception:
-                pass
 
 
 def load_cities_map(config_path: Path = CITIES_CONFIG_PATH) -> Dict[str, Dict[str, Any]]:
@@ -170,8 +165,11 @@ def load_cities_map(config_path: Path = CITIES_CONFIG_PATH) -> Dict[str, Dict[st
     with _cities_lock:
         if _cities_cache is not None and config_path == CITIES_CONFIG_PATH:
             return _cities_cache
-        with open(config_path, "r", encoding="utf-8") as f:
-            cities = json.load(f)
+        if config_path == CITIES_CONFIG_PATH:
+            cities = load_raw_cities_config()
+        else:
+            with open(config_path, "r", encoding="utf-8") as f:
+                cities = json.load(f)
         mapping = {
             str(entry["city_id"]).strip().upper(): entry
             for entry in cities
@@ -480,6 +478,8 @@ def ensure_city_fresh(city_id: str) -> Dict[str, Any]:
             raw_incidents = _fetch_tomtom_incidents(city, api_key)
             records = _normalize_records(raw_incidents, city, now_utc)
             inserted = _persist_snapshot(records)
+            if inserted > 0:
+                clear_nationwide_incidents_cache()
             _last_checked_utc[normalized_id] = now_utc
             logger.info(
                 "On-demand %s fetch completed for %s: raw=%d valid=%d inserted=%d",

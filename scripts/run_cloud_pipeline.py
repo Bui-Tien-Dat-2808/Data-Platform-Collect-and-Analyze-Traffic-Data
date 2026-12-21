@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -162,7 +163,17 @@ def _get_db_watermarks() -> dict | None:
 
             cur.execute("SELECT to_regclass('public.stg_weather_observations');")
             if cur.fetchone()[0]:
-                cur.execute("SELECT MAX(observed_at_utc) FROM stg_weather_observations;")
+                cur.execute(
+                    """
+                    SELECT MAX(batch_utc)
+                    FROM (
+                        SELECT MAX(observed_at_utc) AS batch_utc
+                        FROM stg_weather_observations
+                        GROUP BY FLOOR(EXTRACT(EPOCH FROM observed_at_utc) / 600)
+                        HAVING COUNT(DISTINCT city_id) >= 3
+                    ) batch_obs;
+                    """
+                )
                 watermarks["last_weather_utc"] = _normalize_utc(cur.fetchone()[0])
 
             cur.execute("SELECT to_regclass('public.pred_traffic_forecast');")
@@ -367,8 +378,17 @@ def _run_step(cmd: list[str], dry_run: bool, env: dict) -> None:
     subprocess.run(cmd, cwd=str(PROJECT_ROOT), env=env, check=True)
 
 
+def _resolve_dbt_executable() -> str:
+    scripts_dir = Path(sys.executable).parent
+    for candidate in ("dbt.exe", "dbt"):
+        candidate_path = scripts_dir / candidate
+        if candidate_path.exists():
+            return str(candidate_path)
+    return shutil.which("dbt") or "dbt"
+
+
 def _build_dbt_run_command(mode: str, plan: dict) -> list[str]:
-    base_cmd = ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt"]
+    base_cmd = [_resolve_dbt_executable(), "run", "--profiles-dir", "dbt", "--project-dir", "dbt"]
     if mode == "full" or (plan.get("incidents") and plan.get("flow") and plan.get("weather")):
         return base_cmd
     selected: list[str] = []

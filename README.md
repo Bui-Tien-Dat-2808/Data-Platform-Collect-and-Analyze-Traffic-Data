@@ -65,22 +65,22 @@ flowchart LR
 - **All 63 Provinces & Centrally-Governed Cities ([`config/cities_config.json`](config/cities_config.json)):**
   - **Tier 1 (Automated 24/7 Polling):** Hà Nội (`HAN`), Đà Nẵng (`DAD`), TP. Hồ Chí Minh (`SGN`).
   - **Tier 2 (60 Provinces — On-Demand Cached Polling):** Grouped by `Miền Bắc` (25), `Miền Trung` (19), and `Miền Nam` (19) via [`web/on_demand.py`](web/on_demand.py) with singleflight locking, 10-minute TTL cache (`ON_DEMAND_CACHE_TTL_MINUTES=10`), and a Postgres-backed daily quota guard (`ON_DEMAND_DAILY_LIMIT=300`).
-  - **Nationwide `ALL` Mode:** Aggregates live incidents (`LIMIT 500`) and KPIs across all active Vietnamese provinces, with parallel Tier-1 stale fallback (`TIER1_STALE_FALLBACK_MINUTES=15`).
+  - **Nationwide `ALL` Mode:** Aggregates live incidents across all active Vietnamese provinces with balanced per-province partitioning (`ROW_NUMBER() OVER (PARTITION BY city_id ...)`, preventing large cities from crowding out smaller provinces within `LIMIT 500`), backed by a 30-second TTL cache and parallel Tier-1 stale fallback (`TIER1_STALE_FALLBACK_MINUTES=15`).
 - **SCD Type 2 Incident Lifecycle ([`dbt/models/fact_incident_lifecycle.sql`](dbt/models/fact_incident_lifecycle.sql)):**
   - Consolidates 5-minute raw snapshots into permanent, deduplicated incident lifecycles (`first_seen_utc`, `last_seen_utc`, `duration_minutes`, `snapshot_count`, `max_delay_minutes`, `is_active`), unlocking **Mean Time To Clear (MTTC)** metrics while cutting Neon Postgres storage growth by **>80%** as raw 5-minute snapshots roll off after 7 days.
 - **Vietnam Map Sovereignty Compliance:** Built with **Map4D Web SDK v2.4** (`api.map4d.vn`), accurately displaying Biển Đông, Quần đảo Hoàng Sa, and Quần đảo Trường Sa. Keys are supplied via `/api/map-config` from environment variables and domain-restricted in the Map4D console.
 - **OpenWeatherMap 2.5 Weather & ML Congestion Forecasting ([`collector/weather_collector.py`](collector/weather_collector.py), [`ml/train_and_forecast.py`](ml/train_and_forecast.py)):**
   - **63-Province Weather Ingestion:** Fetches current weather across all 63 provinces (paced under OpenWeatherMap's `60 calls/min`, `1M calls/month` free tier) + 3-hour forecasts (`/forecast?cnt=2`), stored in `stg_weather_observations` and [`dbt/models/fact_weather_hourly.sql`](dbt/models/fact_weather_hourly.sql), plus a 30-minute on-demand weather cache (`WEATHER_CACHE_TTL_MINUTES=30`) in [`web/on_demand.py`](web/on_demand.py).
-  - **Feature Mart & ML Engine:** [`dbt/models/mart_traffic_weather_features.sql`](dbt/models/mart_traffic_weather_features.sql) combines hourly incidents with cyclical time, lag/rolling traffic, and rain/visibility features. [`ml/train_and_forecast.py`](ml/train_and_forecast.py) trains `HistGradientBoostingRegressor` (`TimeSeriesSplit`) daily at `>= 03:00 VN` (with automatic `baseline_weather_weighted` Cold-Start fallback when `< 48` hourly rows) and writes `+1h..+3h` predictions to `pred_traffic_forecast` so Render Web App stays slim without installing `scikit-learn`.
+  - **Feature Mart & ML Engine:** [`dbt/models/mart_traffic_weather_features.sql`](dbt/models/mart_traffic_weather_features.sql) combines hourly incidents with cyclical time, lag/rolling traffic, and native `NULL`-preserving rain/visibility features. [`ml/train_and_forecast.py`](ml/train_and_forecast.py) trains `HistGradientBoostingRegressor` with categorical `city_id` encoding, per-city baselines, and chronological timestamp-grouped CV daily at `>= 03:00 VN` (with automatic `baseline_weather_weighted` Cold-Start fallback when `< 48` hourly rows) and writes `+1h..+3h` predictions to `pred_traffic_forecast` so Render Web App stays slim without installing `scikit-learn`.
 - **Streamlined 3-Tab GIS Dashboard ([`web/server.py`](web/server.py), [`web/static/app.js`](web/static/app.js)):**
-  - **Live Map Tab (`Bản đồ trực tiếp`):** Clean full-bleed Map4D view (without map control clutter), rich inline OpenWeatherMap detail strip (`#mapWeatherChip`: temp, feels-like, humidity, rain 1h, wind, visibility + pressure/clouds/3h forecast tooltip) alongside right-aligned hotspot, 3 balanced KPI cards (`Điểm ùn tắc`, `Chiều dài ùn tắc`, `Độ trễ trung bình`), Vietnamese-localized incident categories & severity badges, polyline-anchored focus pulse & popup (`getFeatureAnchorPoint`), preserved Top list ranking, automatic nationwide incident reveal on zoom-out, cross-province map click auto-switching the active province/KPIs/weather/list, and stay-in-place background/Escape unfocus.
+  - **Live Map Tab (`Bản đồ trực tiếp`):** Clean full-bleed Map4D view (without map control clutter), rich inline OpenWeatherMap detail strip (`#mapWeatherChip`: temp, feels-like, humidity, rain 1h, wind, visibility + pressure/clouds/3h forecast tooltip) alongside right-aligned hotspot, 3 balanced KPI cards (`Điểm ùn tắc`, `Chiều dài ùn tắc`, `Độ trễ trung bình`), Vietnamese-localized incident categories & severity badges, polyline-anchored focus pulse & popup (`getFeatureAnchorPoint`), preserved Top list ranking, automatic nationwide incident reveal on zoom-out, cross-province map click auto-switching province/KPIs/weather/list with a subtle `#citySwitchToast` notification, stale-tab auto-sync when returning after `>= 60s`, and stay-in-place background/Escape unfocus.
   - **Analytics Tab (`Xu hướng 24h & So sánh`):** MTTC Incident Lifecycle summary strip (`#lifecycleSummaryBar`) + **2×2 4-chart grid**: pure 24h observed Smooth Gradient Area & Delay Chart (`#hourlyTrendChart`), Multi-City Comparison Bar Chart & Interactive Drilldown List, 6-Tier Severity Breakdown, and Top 5 Most Congested Roads.
   - **ML Forecast Tab (`Dự báo ùn tắc ML`):** Streamlined header (without redundant city chip, model metrics, or risk badges), displaying current + 3h OpenWeatherMap context (`#forecastWeatherBar`), 3 hourly forecast cards (`+1h`/`+2h`/`+3h`) driven by a 24-hour Vietnam diurnal traffic curve blended with historical hourly averages and weather weighting, `#mlForecastChart` (`0h → +3h`), and `#mlImpactChart` (5 driver factors).
-- **Quota, Jitter & Pool Resilience:**
+- **Quota, Security, Jitter & Pool Resilience:**
   - **Day/Night Adaptive Quota:** Incidents every 5m day / 30m night + Flow every 15m day / 30m night = **`1,746` TomTom req/day** (under the `2,500 req/day` free limit, reserving headroom for Tier-2 on-demand lookups); Weather runs every 30m day / 60m night via `OPENWEATHER_API_KEY` (0 impact on TomTom quota).
-  - **Jitter-Proof Cloud Scheduling:** [`scripts/run_cloud_pipeline.py`](scripts/run_cloud_pipeline.py) uses Tier-1 PostgreSQL watermarks (`pipeline_maintenance_log`) so GitHub Actions cron jitter never skips 15-minute Flow runs, 30-minute Weather/ML runs, or daily `prune_old_snapshots.py` / ML retrain jobs.
-  - **Neon Pool Auto-Recovery:** Both [`web/database.py`](web/database.py) (`_run_query`) and [`web/on_demand.py`](web/on_demand.py) configure TCP keepalives and automatically roll back, close stale SSL sockets, and retry once after Neon auto-suspend wakeups.
-- **Automated Test Suite:** `70+` unit tests (`pytest`) covering S3 storage adapter, Kafka-to-Bronze, Silver batch reads, Day/Night & watermark scheduling, Weather & ML forecasting, FastAPI endpoints, pool retry, and quota guards.
+  - **Jitter-Proof Cloud Scheduling & S3 Retention:** [`scripts/run_cloud_pipeline.py`](scripts/run_cloud_pipeline.py) uses Tier-1 PostgreSQL watermarks (`pipeline_maintenance_log`) and batch-only weather watermarks so GitHub Actions cron jitter never skips Flow, 63-province Weather/ML runs, or daily `prune_old_snapshots.py` retention (`VACUUM ANALYZE` + optional S3 Silver `--prune-s3-silver` / `S3_SILVER_RETENTION_DAYS`).
+  - **Neon Pool Auto-Recovery & API Hardening:** Both [`web/database.py`](web/database.py) (`_run_query`, `check_db_health`) and [`web/on_demand.py`](web/on_demand.py) configure TCP keepalives and automatically roll back, close stale SSL sockets, and retry once after Neon auto-suspend wakeups; [`web/server.py`](web/server.py) enforces `Content-Security-Policy` headers and per-IP rate limiting (`API_RATE_LIMIT_PER_MIN`) on `/api/dashboard` and `/api/weather-forecast`.
+- **Automated CI Gate & Test Suite:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `79+` unit tests (`pytest`), `node --check`, and `dbt parse` on every push/PR covering S3 storage adapter (`boto3` retries), Kafka-to-Bronze, Silver batch reads, Day/Night & watermark scheduling, Weather & ML forecasting, FastAPI endpoints, pool retry, and quota guards.
 
 ---
 
@@ -104,6 +104,7 @@ flowchart LR
 ```text
 .
 ├── .github/workflows/
+│   ├── ci.yml                          # PR/push CI gate (pytest, node --check, dbt parse)
 │   └── cloud_pipeline.yml              # GitHub Actions 24/7 serverless cron workflow
 ├── airflow/dags/
 │   ├── dag_traffic_pipeline.py         # Local Airflow DAG (Kafka -> RustFS -> Postgres -> dbt)
@@ -144,8 +145,8 @@ flowchart LR
 │   ├── bronze_to_silver_incidents.py   # Incidents Bronze JSON -> Silver Parquet
 │   ├── load_incidents_to_postgres.py   # Idempotent Silver -> stg_traffic_incidents
 │   ├── load_to_postgres.py             # Idempotent Silver -> stg_traffic_flow
-│   └── prune_old_snapshots.py          # 7-day rolling retention + VACUUM ANALYZE (keeps Gold marts)
-├── tests/                              # pytest test suite (70+ tests)
+│   └── prune_old_snapshots.py          # 7-day rolling retention + VACUUM ANALYZE + optional S3 Silver prune
+├── tests/                              # pytest test suite (79+ tests)
 ├── web/
 │   ├── Dockerfile & requirements-web.txt
 │   ├── server.py, database.py, on_demand.py

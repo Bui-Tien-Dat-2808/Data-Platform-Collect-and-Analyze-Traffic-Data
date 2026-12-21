@@ -7,8 +7,9 @@ import os
 import json
 import logging
 import threading
+import time
 from datetime import datetime, timedelta
-from typing import List, Dict, Any, Optional, Callable, TypeVar
+from typing import List, Dict, Any, Optional, Callable, Tuple, TypeVar
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 import psycopg2
@@ -140,25 +141,18 @@ def _run_query(query_fn: Callable[[Any], T]) -> T:
 
 
 def check_db_health() -> bool:
-    """Execute a lightweight SELECT 1 probe against PostgreSQL. Never raises."""
-    conn = None
-    had_error = False
-    try:
-        conn = get_db_connection()
+    """Execute a lightweight SELECT 1 probe against PostgreSQL with 1x retry. Never raises."""
+    def _probe(conn):
         with conn.cursor() as cur:
             cur.execute("SELECT 1;")
             cur.fetchone()
         return True
+
+    try:
+        return bool(_run_query(_probe))
     except Exception as e:
-        had_error = True
         logger.warning("Database health check failed: %s", e)
         return False
-    finally:
-        if conn is not None:
-            try:
-                release_db_connection(conn, close=had_error)
-            except Exception:
-                pass
 
 _INCIDENT_SELECT_COLUMNS = """
     f.incident_id,
@@ -200,32 +194,38 @@ _INCIDENT_SELECT_COLUMNS = """
 
 
 @functools.lru_cache(maxsize=1)
-def _load_cities_catalog() -> List[Dict[str, Any]]:
-    """Load authoritative province catalog from config/cities_config.json."""
+def load_raw_cities_config() -> Tuple[Dict[str, Any], ...]:
+    """Load and cache raw province/city entries from config/cities_config.json."""
     if not CITIES_CONFIG_PATH.exists():
-        return []
+        return ()
     try:
         with open(CITIES_CONFIG_PATH, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
-        catalog: List[Dict[str, Any]] = []
-        for entry in raw:
-            cid = str(entry.get("city_id", "")).strip().upper()
-            center = entry.get("center") or [21.0285, 105.8542]
-            if not cid or len(center) < 2:
-                continue
-            catalog.append({
-                "city_id": cid,
-                "city_name": str(entry.get("city_name") or cid),
-                "center_latitude": float(center[0]),
-                "center_longitude": float(center[1]),
-                "default_zoom": int(entry.get("zoom", 12)),
-                "tier": int(entry.get("tier", 2)),
-                "region": str(entry.get("region") or "Miền Bắc"),
-            })
-        return catalog
+        return tuple(entry for entry in raw if isinstance(entry, dict) and entry.get("city_id"))
     except Exception as exc:
-        logger.warning("Failed to load cities catalog from %s: %s", CITIES_CONFIG_PATH, exc)
-        return []
+        logger.warning("Failed to load cities config from %s: %s", CITIES_CONFIG_PATH, exc)
+        return ()
+
+
+@functools.lru_cache(maxsize=1)
+def _load_cities_catalog() -> List[Dict[str, Any]]:
+    """Load normalized province catalog from cached config/cities_config.json entries."""
+    catalog: List[Dict[str, Any]] = []
+    for entry in load_raw_cities_config():
+        cid = str(entry.get("city_id", "")).strip().upper()
+        center = entry.get("center") or [21.0285, 105.8542]
+        if not cid or len(center) < 2:
+            continue
+        catalog.append({
+            "city_id": cid,
+            "city_name": str(entry.get("city_name") or cid),
+            "center_latitude": float(center[0]),
+            "center_longitude": float(center[1]),
+            "default_zoom": int(entry.get("zoom", 12)),
+            "tier": int(entry.get("tier", 2)),
+            "region": str(entry.get("region") or "Miền Bắc"),
+        })
+    return catalog
 
 
 def get_monitored_cities() -> List[Dict[str, Any]]:
@@ -275,43 +275,89 @@ def get_monitored_cities() -> List[Dict[str, Any]]:
     ]
 
 
+_ALL_INCIDENTS_CACHE_TTL_SECONDS = 30.0
+_all_incidents_cache_lock = threading.Lock()
+_all_incidents_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+
+
+def clear_nationwide_incidents_cache() -> None:
+    """Invalidate the 30-second in-memory cache for nationwide 'ALL' map incidents."""
+    global _all_incidents_cache
+    with _all_incidents_cache_lock:
+        _all_incidents_cache = None
+
+
 def get_live_city_incidents(city_id: str) -> List[Dict[str, Any]]:
     """
     Retrieve real-time traffic incidents for the selected city (or 'ALL' nationwide)
-    from the latest snapshot. Includes severity color mapping aligned with Legend.
+    from the latest snapshot. Uses a balanced per-province cap and a 30s TTL cache
+    for 'ALL' mode so smaller provinces remain visible and single-city requests stay fast.
     """
+    global _all_incidents_cache
     normalized_id = str(city_id).strip().upper()
     if normalized_id == "ALL":
+        now_mono = time.monotonic()
+        with _all_incidents_cache_lock:
+            if _all_incidents_cache is not None:
+                cached_at, cached_rows = _all_incidents_cache
+                if (now_mono - cached_at) < _ALL_INCIDENTS_CACHE_TTL_SECONDS:
+                    return [dict(r) for r in cached_rows]
+
         query = f"""
             WITH latest_per_city AS (
                 SELECT city_id, MAX(fetched_at_utc) AS max_utc
                 FROM fact_traffic_incidents
                 GROUP BY city_id
+            ),
+            ranked AS (
+                SELECT
+                    {_INCIDENT_SELECT_COLUMNS},
+                    COALESCE(c.tier, 2) AS city_tier,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY f.city_id
+                        ORDER BY f.delay_minutes DESC NULLS LAST, f.length_km DESC NULLS LAST
+                    ) AS city_rn
+                FROM fact_traffic_incidents f
+                JOIN latest_per_city l
+                  ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc
+                LEFT JOIN dim_city c ON c.city_id = f.city_id
             )
             SELECT
-                {_INCIDENT_SELECT_COLUMNS}
-            FROM fact_traffic_incidents f
-            JOIN latest_per_city l
-              ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc
-            ORDER BY f.delay_minutes DESC NULLS LAST, f.length_km DESC NULLS LAST
+                incident_id, city_id, city_name, incident_type, type_label,
+                magnitude, delay_seconds, delay_minutes, length_km, length_m,
+                road_from, road_to, description, latitude, longitude,
+                geometry_type, geometry_coordinates, fetched_at_vn,
+                congestion_severity, color_hex
+            FROM ranked
+            WHERE city_rn <= CASE WHEN city_tier = 1 THEN 150 ELSE 25 END
+            ORDER BY city_rn ASC, delay_minutes DESC NULLS LAST, length_km DESC NULLS LAST
             LIMIT 500;
         """
-        params: tuple = ()
-    else:
-        query = f"""
-            WITH latest_snapshot AS (
-                SELECT MAX(fetched_at_utc) AS max_utc
-                FROM fact_traffic_incidents
-                WHERE city_id = %s
-            )
-            SELECT
-                {_INCIDENT_SELECT_COLUMNS}
-            FROM fact_traffic_incidents f
-            JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc
-            WHERE f.city_id = %s
-            ORDER BY f.delay_minutes DESC NULLS LAST;
-        """
-        params = (normalized_id, normalized_id)
+
+        def _query_all(conn):
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(query)
+                return [dict(r) for r in cur.fetchall()]
+
+        rows = _run_query(_query_all)
+        with _all_incidents_cache_lock:
+            _all_incidents_cache = (time.monotonic(), rows)
+        return [dict(r) for r in rows]
+
+    query = f"""
+        WITH latest_snapshot AS (
+            SELECT MAX(fetched_at_utc) AS max_utc
+            FROM fact_traffic_incidents
+            WHERE city_id = %s
+        )
+        SELECT
+            {_INCIDENT_SELECT_COLUMNS}
+        FROM fact_traffic_incidents f
+        JOIN latest_snapshot s ON f.fetched_at_utc = s.max_utc
+        WHERE f.city_id = %s
+        ORDER BY f.delay_minutes DESC NULLS LAST;
+    """
+    params = (normalized_id, normalized_id)
 
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:

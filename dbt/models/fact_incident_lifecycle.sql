@@ -64,9 +64,10 @@ existing_lifecycle AS (
         max_length_km,
         max_magnitude
     FROM {{ this }}
-    WHERE (city_id, incident_id) IN (
-        SELECT DISTINCT city_id, incident_id FROM recent_fact_snapshots
-    )
+    WHERE is_active = TRUE
+       OR (city_id, incident_id) IN (
+           SELECT DISTINCT city_id, incident_id FROM recent_fact_snapshots
+       )
 ),
 
 delta_agg AS (
@@ -87,10 +88,12 @@ delta_agg AS (
             WHERE e.last_seen_utc IS NULL OR r.fetched_at_utc > e.last_seen_utc
         ) AS added_snapshots,
         SUM(r.delay_minutes) FILTER (
-            WHERE e.last_seen_utc IS NULL OR r.fetched_at_utc > e.last_seen_utc
+            WHERE (e.last_seen_utc IS NULL OR r.fetched_at_utc > e.last_seen_utc)
+              AND r.delay_minutes IS NOT NULL
         ) AS added_delay_sum,
         COUNT(r.delay_minutes) FILTER (
-            WHERE e.last_seen_utc IS NULL OR r.fetched_at_utc > e.last_seen_utc
+            WHERE (e.last_seen_utc IS NULL OR r.fetched_at_utc > e.last_seen_utc)
+              AND r.delay_minutes IS NOT NULL
         ) AS added_delay_count,
         MAX(r.delay_minutes) AS delta_max_delay_minutes,
         MAX(r.length_km) AS delta_max_length_km,
@@ -104,18 +107,34 @@ delta_agg AS (
 
 merged AS (
     SELECT
-        d.city_id,
+        COALESCE(d.city_id, e.city_id) AS city_id,
         COALESCE(d.city_name, e.city_name) AS city_name,
-        d.incident_id,
+        COALESCE(d.incident_id, e.incident_id) AS incident_id,
         COALESCE(d.incident_type, e.incident_type) AS incident_type,
         COALESCE(d.type_label, e.type_label) AS type_label,
         COALESCE(d.road_from, e.road_from) AS road_from,
         COALESCE(d.road_to, e.road_to) AS road_to,
         COALESCE(d.description, e.description) AS description,
-        LEAST(COALESCE(e.first_seen_utc, d.min_seen_utc), d.min_seen_utc) AS first_seen_utc,
-        GREATEST(COALESCE(e.last_seen_utc, d.max_seen_utc), d.max_seen_utc) AS last_seen_utc,
-        LEAST(COALESCE(e.first_seen_vn, d.min_seen_vn), d.min_seen_vn) AS first_seen_vn,
-        GREATEST(COALESCE(e.last_seen_vn, d.max_seen_vn), d.max_seen_vn) AS last_seen_vn,
+        CASE
+            WHEN e.first_seen_utc IS NULL THEN d.min_seen_utc
+            WHEN d.min_seen_utc IS NULL THEN e.first_seen_utc
+            ELSE LEAST(e.first_seen_utc, d.min_seen_utc)
+        END AS first_seen_utc,
+        CASE
+            WHEN e.last_seen_utc IS NULL THEN d.max_seen_utc
+            WHEN d.max_seen_utc IS NULL THEN e.last_seen_utc
+            ELSE GREATEST(e.last_seen_utc, d.max_seen_utc)
+        END AS last_seen_utc,
+        CASE
+            WHEN e.first_seen_vn IS NULL THEN d.min_seen_vn
+            WHEN d.min_seen_vn IS NULL THEN e.first_seen_vn
+            ELSE LEAST(e.first_seen_vn, d.min_seen_vn)
+        END AS first_seen_vn,
+        CASE
+            WHEN e.last_seen_vn IS NULL THEN d.max_seen_vn
+            WHEN d.max_seen_vn IS NULL THEN e.last_seen_vn
+            ELSE GREATEST(e.last_seen_vn, d.max_seen_vn)
+        END AS last_seen_vn,
         COALESCE(e.snapshot_count, 0) + COALESCE(d.added_snapshots, 0) AS snapshot_count,
         CASE
             WHEN e.max_delay_minutes IS NULL THEN d.delta_max_delay_minutes
@@ -124,11 +143,11 @@ merged AS (
         END AS max_delay_minutes,
         CASE
             WHEN COALESCE(d.added_delay_count, 0) = 0 THEN e.avg_delay_minutes
-            WHEN e.avg_delay_minutes IS NULL THEN ROUND((d.added_delay_sum / NULLIF(d.added_delay_count, 0))::NUMERIC, 2)::DOUBLE PRECISION
+            WHEN e.avg_delay_minutes IS NULL THEN ROUND((COALESCE(d.added_delay_sum, 0.0) / NULLIF(d.added_delay_count, 0))::NUMERIC, 2)::DOUBLE PRECISION
             ELSE ROUND(
                 (
-                    (e.avg_delay_minutes * COALESCE(e.snapshot_count, 0) + COALESCE(d.added_delay_sum, 0))
-                    / NULLIF(COALESCE(e.snapshot_count, 0) + d.added_delay_count, 0)
+                    (COALESCE(e.avg_delay_minutes, 0.0) * COALESCE(e.snapshot_count, 0) + COALESCE(d.added_delay_sum, 0.0))
+                    / NULLIF(COALESCE(e.snapshot_count, 0) + COALESCE(d.added_delay_count, 0), 0)
                 )::NUMERIC,
                 2
             )::DOUBLE PRECISION
@@ -144,7 +163,7 @@ merged AS (
             ELSE GREATEST(e.max_magnitude, d.delta_max_magnitude)
         END AS max_magnitude
     FROM delta_agg d
-    LEFT JOIN existing_lifecycle e
+    FULL OUTER JOIN existing_lifecycle e
         ON d.city_id = e.city_id
        AND d.incident_id = e.incident_id
 )
@@ -196,7 +215,7 @@ SELECT
     m.avg_delay_minutes,
     m.max_length_km,
     m.max_magnitude,
-    (m.last_seen_utc >= l.latest_city_snapshot_utc - INTERVAL '10 minutes') AS is_active,
+    COALESCE(m.last_seen_utc >= l.latest_city_snapshot_utc - INTERVAL '10 minutes', FALSE) AS is_active,
     CAST(m.first_seen_vn AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE) AS date_key
 FROM merged m
 LEFT JOIN latest_city_snapshot l
