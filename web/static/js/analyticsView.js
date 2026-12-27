@@ -9,6 +9,7 @@ let hourlyTrendChart = null;
 let cityComparisonChart = null;
 let severityChart = null;
 let topRoadsChart = null;
+let weatherCorrelationChart = null;
 
 export function renderLifecycleSummary(lifecycle) {
   const totalEl = document.getElementById('lcTotal');
@@ -370,6 +371,103 @@ export function renderTopRoadsChart(topRoads, { activeCityId = 'HAN' } = {}) {
       scales: {
         x: { beginAtZero: true, title: { display: true, text: 'Phút trễ' } },
         y: { grid: { display: false }, ticks: { font: { size: 11 } } }
+      }
+    }
+  });
+}
+
+export function renderWeatherCorrelationChart(correlation) {
+  const canvas = document.getElementById('weatherCorrelationChart');
+  const emptyEl = document.getElementById('weatherCorrelationEmpty');
+  const liftEl = document.getElementById('weatherCorrLift');
+  if (!canvas || !emptyEl) return;
+
+  const buckets = Array.isArray(correlation?.buckets) ? correlation.buckets : [];
+  const totalHours = Number(correlation?.total_observed_hours) || 0;
+  const hasData = totalHours > 0 && buckets.some((b) => Number(b.hours_count) > 0);
+
+  canvas.hidden = !hasData;
+  emptyEl.hidden = hasData;
+
+  if (liftEl) {
+    const delayLift = correlation?.rain_delay_lift_pct;
+    const incLift = correlation?.rain_incident_lift_pct;
+    liftEl.className = 'corr-lift-pill';
+    if (hasData && delayLift !== null && delayLift !== undefined) {
+      const sign = delayLift >= 0 ? '+' : '';
+      liftEl.textContent = `Trời mưa ${sign}${formatNumber(delayLift, 1)}% độ trễ TB`;
+      liftEl.classList.add(delayLift > 0 ? 'is-warn' : 'is-good');
+      liftEl.hidden = false;
+    } else if (hasData && incLift !== null && incLift !== undefined) {
+      const sign = incLift >= 0 ? '+' : '';
+      liftEl.textContent = `Trời mưa ${sign}${formatNumber(incLift, 1)}% số điểm ùn tắc`;
+      liftEl.classList.add(incLift > 0 ? 'is-warn' : 'is-good');
+      liftEl.hidden = false;
+    } else if (hasData) {
+      liftEl.textContent = `${formatNumber(totalHours, 0)} giờ quan sát · Chưa có giờ mưa`;
+      liftEl.hidden = false;
+    } else {
+      liftEl.hidden = true;
+    }
+  }
+
+  if (!hasData) {
+    if (weatherCorrelationChart) {
+      weatherCorrelationChart.destroy();
+      weatherCorrelationChart = null;
+    }
+    return;
+  }
+
+  const labels = buckets.map((b) => `${b.label} (${formatNumber(b.hours_count || 0, 0)}h)`);
+  const avgInc = buckets.map((b) => Number(b.avg_incidents) || 0);
+  const avgDelay = buckets.map((b) => Number(b.avg_delay_minutes) || 0);
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (weatherCorrelationChart) {
+    weatherCorrelationChart.data.labels = labels;
+    weatherCorrelationChart.data.datasets[0].data = avgInc;
+    weatherCorrelationChart.data.datasets[1].data = avgDelay;
+    weatherCorrelationChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
+    weatherCorrelationChart.update(prefersReducedMotion ? 'none' : undefined);
+    return;
+  }
+
+  weatherCorrelationChart = new Chart(canvas.getContext('2d'), {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: 'Sự cố TB / giờ',
+          data: avgInc,
+          backgroundColor: ['#64748b', '#3b82f6', '#1d4ed8'],
+          borderRadius: 8,
+          maxBarThickness: 44,
+          yAxisID: 'y'
+        },
+        {
+          label: 'Độ trễ TB (phút)',
+          data: avgDelay,
+          backgroundColor: ['#fbbf24', '#f97316', '#dc2626'],
+          borderRadius: 8,
+          maxBarThickness: 44,
+          yAxisID: 'y1'
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: prefersReducedMotion ? false : { duration: 400 },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11.5 } } }
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { font: { size: 11.5 } } },
+        y: { type: 'linear', position: 'left', beginAtZero: true, title: { display: true, text: 'Sự cố TB / giờ' } },
+        y1: { type: 'linear', position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Độ trễ TB (phút)' } }
       }
     }
   });

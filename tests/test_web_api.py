@@ -310,14 +310,35 @@ class WebApiTests(unittest.TestCase):
             "weather_impact_note": "Mưa nhẹ có thể làm tăng ùn tắc ~15%",
             "risk_level": "Cao",
         }
+        sample_backtest = {
+            "points": [{"hour_label": "17:00", "forecast_for_vn": "2026-12-20 17:00", "predicted_incidents": 80.0, "actual_incidents": 76.0}],
+            "avg_error_incidents": 4.0,
+            "accuracy_pct": 94.7,
+            "sample_count": 1,
+        }
+        sample_corridors = [
+            {
+                "city_id": "HAN",
+                "city_name": "Hà Nội",
+                "road_name": "Đường Vành Đai 3",
+                "current_delay_minutes": 14.0,
+                "predicted_delay_minutes": 15.7,
+                "peak_hour_label": "18:00",
+                "recurrence_count": 5,
+            }
+        ]
         with patch.object(server, "ensure_weather_fresh") as mock_fresh, \
                 patch.object(server, "get_city_weather", return_value=sample_weather) as mock_weather, \
-                patch.object(server, "get_city_ml_forecast", return_value=sample_forecast) as mock_fc:
+                patch.object(server, "get_city_ml_forecast", return_value=sample_forecast) as mock_fc, \
+                patch.object(server, "get_forecast_backtest_summary", return_value=sample_backtest) as mock_bt, \
+                patch.object(server, "get_corridor_forecast", return_value=sample_corridors) as mock_corr:
             response = self.client.get("/api/weather-forecast?city_id=han")
 
         mock_fresh.assert_called_once_with("HAN")
         mock_weather.assert_called_once_with("HAN")
         mock_fc.assert_called_once_with("HAN")
+        mock_bt.assert_called_once_with("HAN")
+        mock_corr.assert_called_once_with("HAN", sample_forecast["points"], sample_weather)
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(
@@ -328,6 +349,8 @@ class WebApiTests(unittest.TestCase):
                 "data": {
                     "weather": sample_weather,
                     "forecast": sample_forecast,
+                    "backtest": sample_backtest,
+                    "corridor_forecasts": sample_corridors,
                 },
             },
         )
@@ -372,18 +395,30 @@ class WebApiTests(unittest.TestCase):
             "avg_clear_minutes": 24.5,
             "max_duration_minutes": 95.0,
         }
+        sample_weather_corr = {
+            "buckets": [
+                {"key": "dry", "label": "Khô ráo", "hours_count": 100, "avg_incidents": 40.0, "avg_delay_minutes": 4.0},
+                {"key": "light_rain", "label": "Mưa nhẹ", "hours_count": 20, "avg_incidents": 48.0, "avg_delay_minutes": 4.8},
+                {"key": "heavy_rain", "label": "Mưa lớn", "hours_count": 5, "avg_incidents": 62.0, "avg_delay_minutes": 6.2},
+            ],
+            "rain_incident_lift_pct": 27.0,
+            "rain_delay_lift_pct": 27.0,
+            "total_observed_hours": 125,
+        }
         with patch.object(server, "get_city_hourly_trends", return_value=sample_hourly) as mock_hourly, \
                 patch.object(server, "get_multi_city_comparison", return_value=sample_comparison) as mock_cmp, \
                 patch.object(server, "get_severity_breakdown", return_value=sample_severity) as mock_sev, \
                 patch.object(server, "get_top_congested_roads", return_value=sample_top_roads) as mock_roads, \
-                patch.object(server, "get_incident_lifecycle_summary", return_value=sample_lifecycle) as mock_lifecycle:
+                patch.object(server, "get_incident_lifecycle_summary", return_value=sample_lifecycle) as mock_lifecycle, \
+                patch.object(server, "get_weather_traffic_correlation", return_value=sample_weather_corr) as mock_wcorr:
             response = self.client.get("/api/trends?city_id=han&hours=24")
 
         mock_hourly.assert_called_once_with("HAN", hours=24)
         mock_cmp.assert_called_once_with()
         mock_sev.assert_called_once_with("HAN")
         mock_roads.assert_called_once_with("HAN", limit=5)
-        mock_lifecycle.assert_called_once_with("HAN")
+        mock_lifecycle.assert_called_once_with("HAN", hours=24)
+        mock_wcorr.assert_called_once_with("HAN", hours=168)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
@@ -397,6 +432,7 @@ class WebApiTests(unittest.TestCase):
                     "severity_breakdown": sample_severity,
                     "top_roads": sample_top_roads,
                     "lifecycle": sample_lifecycle,
+                    "weather_correlation": sample_weather_corr,
                 },
             },
         )
@@ -431,32 +467,36 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(dash_resp.json()["city_id"], "ALL")
         self.assertEqual(dash_resp.json()["data"]["map_incidents"], sample_incidents)
 
+        sample_wcorr = {"buckets": [], "rain_incident_lift_pct": None, "rain_delay_lift_pct": None, "total_observed_hours": 0}
         with patch.object(server, "get_city_hourly_trends", return_value=sample_hourly) as mock_hourly, \
                 patch.object(server, "get_multi_city_comparison", return_value=sample_cmp), \
                 patch.object(server, "get_severity_breakdown", return_value=sample_sev) as mock_sev, \
                 patch.object(server, "get_top_congested_roads", return_value=sample_roads) as mock_roads, \
-                patch.object(server, "get_incident_lifecycle_summary", return_value=sample_lifecycle) as mock_lifecycle:
-            trends_resp = self.client.get("/api/trends?city_id=ALL&hours=24")
+                patch.object(server, "get_incident_lifecycle_summary", return_value=sample_lifecycle) as mock_lifecycle, \
+                patch.object(server, "get_weather_traffic_correlation", return_value=sample_wcorr) as mock_wcorr:
+            trends_resp = self.client.get("/api/trends?city_id=ALL&hours=168")
 
-        mock_hourly.assert_called_once_with("ALL", hours=24)
+        mock_hourly.assert_called_once_with("ALL", hours=168)
         mock_sev.assert_called_once_with("ALL")
         mock_roads.assert_called_once_with("ALL", limit=5)
-        mock_lifecycle.assert_called_once_with("ALL")
+        mock_lifecycle.assert_called_once_with("ALL", hours=168)
+        mock_wcorr.assert_called_once_with("ALL", hours=168)
         self.assertEqual(trends_resp.status_code, 200)
         self.assertEqual(trends_resp.json()["city_id"], "ALL")
         self.assertEqual(trends_resp.json()["data"]["severity_breakdown"], sample_sev)
         self.assertEqual(trends_resp.json()["data"]["top_roads"], sample_roads)
         self.assertEqual(trends_resp.json()["data"]["lifecycle"], sample_lifecycle)
+        self.assertEqual(trends_resp.json()["data"]["weather_correlation"], sample_wcorr)
 
-    def test_index_html_streamlined_ui_and_v91_assets(self):
+    def test_index_html_streamlined_ui_and_v10_assets(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         csp = response.headers.get("content-security-policy", "")
         self.assertIn("default-src 'self'", csp)
         self.assertIn("https://api.map4d.vn", csp)
         html = response.text
-        self.assertIn("/static/styles.css?v=9.2", html)
-        self.assertIn("/static/app.js?v=9.1", html)
+        self.assertIn("/static/styles.css?v=10.0", html)
+        self.assertIn("/static/app.js?v=10.0", html)
         for select_id in ("citySelect", "analyticsCitySelect", "forecastCitySelect"):
             self.assertRegex(
                 html,
@@ -469,10 +509,15 @@ class WebApiTests(unittest.TestCase):
             "mlImpactChart",
             "forecastCardsGrid",
             "forecastWeatherBar",
+            "corridorForecastList",
+            "mlBacktestChart",
             "mapWeatherChip",
             "citySwitchToast",
             "lifecycleSummaryBar",
             "lcMttc",
+            "btnRange24h",
+            "btnRange7d",
+            "weatherCorrelationChart",
             "severityChart",
             "topRoadsChart",
             "btnAnalyticsAll",

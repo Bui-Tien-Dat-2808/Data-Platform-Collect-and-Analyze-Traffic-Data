@@ -33,8 +33,23 @@ joined AS (
         ROUND(SIN(2 * PI() * t.hour_key / 24.0)::NUMERIC, 6)::DOUBLE PRECISION AS hour_sin,
         ROUND(COS(2 * PI() * t.hour_key / 24.0)::NUMERIC, 6)::DOUBLE PRECISION AS hour_cos,
         t.day_of_week,
+        ROUND(SIN(2 * PI() * t.day_of_week / 7.0)::NUMERIC, 6)::DOUBLE PRECISION AS dow_sin,
+        ROUND(COS(2 * PI() * t.day_of_week / 7.0)::NUMERIC, 6)::DOUBLE PRECISION AS dow_cos,
         (t.day_of_week IN (0, 6)) AS is_weekend,
         ((t.hour_key BETWEEN 7 AND 9) OR (t.hour_key BETWEEN 17 AND 19)) AS is_rush_hour,
+        (t.day_of_week = 5 AND t.hour_key BETWEEN 16 AND 20) AS is_friday_evening,
+        (t.day_of_week = 1 AND t.hour_key BETWEEN 7 AND 9) AS is_monday_morning,
+        (
+            TO_CHAR(t.date_key::DATE, 'MM-DD') IN ('01-01', '04-30', '05-01', '09-02', '09-03')
+            OR TO_CHAR(t.date_key::DATE, 'YYYY-MM-DD') IN (
+                '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31', '2025-02-01', '2025-04-07',
+                '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-04-26',
+                '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-04-16',
+                '2028-01-25', '2028-01-26', '2028-01-27', '2028-01-28', '2028-01-29', '2028-04-04',
+                '2029-02-12', '2029-02-13', '2029-02-14', '2029-02-15', '2029-02-16', '2029-04-23',
+                '2030-02-02', '2030-02-03', '2030-02-04', '2030-02-05', '2030-02-06', '2030-04-12'
+            )
+        ) AS is_vn_holiday,
         COALESCE(
             LAG(t.total_incidents, 1) OVER (PARTITION BY t.city_id ORDER BY t.date_key, t.hour_key),
             t.total_incidents

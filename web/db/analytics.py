@@ -82,11 +82,12 @@ def get_city_hourly_trends(city_id: str, hours: int = 24) -> List[Dict[str, Any]
         )
     """
 
-    tail_select = """
+    label_format = "DD/MM HH24:00" if window_hours > 24 else "HH24:00"
+    tail_select = f"""
         SELECT
             TO_CHAR(s.slot_vn, 'YYYY-MM-DD') AS date_key,
             EXTRACT(HOUR FROM s.slot_vn)::INT AS hour_key,
-            TO_CHAR(s.slot_vn, 'HH24:00') AS hour_label,
+            TO_CHAR(s.slot_vn, '{label_format}') AS hour_label,
             COALESCE(c.total_incidents, 0)::INT AS total_incidents,
             COALESCE(c.avg_delay_minutes, 0.0)::FLOAT AS avg_delay_minutes,
             COALESCE(c.total_length_km, 0.0)::FLOAT AS total_length_km
@@ -309,13 +310,14 @@ def get_multi_city_comparison() -> List[Dict[str, Any]]:
     return rows
 
 
-def get_incident_lifecycle_summary(city_id: str) -> Dict[str, Any]:
+def get_incident_lifecycle_summary(city_id: str, hours: int = 24) -> Dict[str, Any]:
     """
     Retrieve Incident Lifecycle & Mean Time To Clear (MTTC) summary for city_id or 'ALL'.
     Prefers dbt `fact_incident_lifecycle` when populated and falls back to live
-    24h aggregation over `fact_traffic_incidents`.
+    N-hour aggregation over `fact_traffic_incidents`.
     """
     normalized_id = str(city_id).strip().upper()
+    window_hours = max(6, min(168, int(hours)))
     default_summary: Dict[str, Any] = {
         "total_unique_incidents": 0,
         "active_incidents": 0,
@@ -340,7 +342,7 @@ def get_incident_lifecycle_summary(city_id: str) -> Dict[str, Any]:
             ROUND(COALESCE(MAX(duration_minutes), 0)::NUMERIC, 1)::FLOAT AS max_duration_minutes
         FROM fact_incident_lifecycle
         WHERE (%s = 'ALL' OR city_id = %s)
-          AND last_seen_utc >= NOW() - INTERVAL '24 hours';
+          AND last_seen_utc >= NOW() - make_interval(hours => %s);
     """
 
     live_fallback_query = """
@@ -348,7 +350,7 @@ def get_incident_lifecycle_summary(city_id: str) -> Dict[str, Any]:
             SELECT city_id, MAX(fetched_at_utc) AS latest_city_utc
             FROM fact_traffic_incidents
             WHERE (%s = 'ALL' OR city_id = %s)
-              AND fetched_at_utc >= NOW() - INTERVAL '24 hours'
+              AND fetched_at_utc >= NOW() - make_interval(hours => %s)
             GROUP BY city_id
         ),
         grouped AS (
@@ -360,7 +362,7 @@ def get_incident_lifecycle_summary(city_id: str) -> Dict[str, Any]:
                 MAX(c.latest_city_utc) AS latest_city_utc
             FROM fact_traffic_incidents f
             JOIN city_latest c ON f.city_id = c.city_id
-            WHERE f.fetched_at_utc >= NOW() - INTERVAL '24 hours'
+            WHERE f.fetched_at_utc >= NOW() - make_interval(hours => %s)
             GROUP BY f.city_id, f.incident_id
         ),
         enriched AS (
@@ -396,13 +398,115 @@ def get_incident_lifecycle_summary(city_id: str) -> Dict[str, Any]:
             cur.execute("SELECT to_regclass('public.fact_incident_lifecycle') IS NOT NULL AS exists;")
             has_lifecycle = bool((cur.fetchone() or {}).get("exists"))
             if has_lifecycle:
-                cur.execute(lifecycle_query, (normalized_id, normalized_id))
+                cur.execute(lifecycle_query, (normalized_id, normalized_id, window_hours))
                 row = cur.fetchone()
                 if row and int(row.get("total_unique_incidents") or 0) > 0:
                     return dict(row)
 
-            cur.execute(live_fallback_query, (normalized_id, normalized_id))
+            cur.execute(live_fallback_query, (normalized_id, normalized_id, window_hours, window_hours))
             row = cur.fetchone()
             return dict(row) if row else dict(default_summary)
+
+    return dispatch_query(_run_query, _query)
+
+
+def get_weather_traffic_correlation(city_id: str, hours: int = 168) -> Dict[str, Any]:
+    """
+    Compare average hourly incidents and congestion delay across weather buckets
+    (Khô ráo vs Mưa nhẹ vs Mưa lớn) using mart_traffic_weather_features.
+    """
+    normalized_id = str(city_id).strip().upper()
+    window_hours = max(24, min(720, int(hours)))
+    bucket_defs = [
+        ("dry", "Khô ráo"),
+        ("light_rain", "Mưa nhẹ"),
+        ("heavy_rain", "Mưa lớn"),
+    ]
+    empty_result: Dict[str, Any] = {
+        "buckets": [
+            {"key": k, "label": lbl, "hours_count": 0, "avg_incidents": 0.0, "avg_delay_minutes": 0.0}
+            for k, lbl in bucket_defs
+        ],
+        "rain_incident_lift_pct": None,
+        "rain_delay_lift_pct": None,
+        "total_observed_hours": 0,
+    }
+
+    query = """
+        WITH scoped AS (
+            SELECT
+                city_id,
+                date_key,
+                hour_key,
+                total_incidents,
+                avg_delay_minutes,
+                rain_1h_mm
+            FROM mart_traffic_weather_features
+            WHERE (%s = 'ALL' OR city_id = %s)
+              AND rain_1h_mm IS NOT NULL
+              AND (date_key::timestamp + make_interval(hours => hour_key))
+                  >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+        ),
+        bucketed AS (
+            SELECT
+                CASE
+                    WHEN rain_1h_mm >= 5.0 THEN 'heavy_rain'
+                    WHEN rain_1h_mm > 0.1 THEN 'light_rain'
+                    ELSE 'dry'
+                END AS bucket_key,
+                total_incidents,
+                avg_delay_minutes
+            FROM scoped
+        )
+        SELECT
+            bucket_key,
+            COUNT(*)::INT AS hours_count,
+            ROUND(COALESCE(AVG(total_incidents), 0)::NUMERIC, 1)::FLOAT AS avg_incidents,
+            ROUND(COALESCE(AVG(avg_delay_minutes), 0)::NUMERIC, 1)::FLOAT AS avg_delay_minutes
+        FROM bucketed
+        GROUP BY bucket_key;
+    """
+
+    def _query(conn):
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT to_regclass('public.mart_traffic_weather_features') IS NOT NULL AS exists;")
+            if not bool((cur.fetchone() or {}).get("exists")):
+                return dict(empty_result)
+            cur.execute(query, (normalized_id, normalized_id, window_hours))
+            rows = {str(r["bucket_key"]): dict(r) for r in cur.fetchall()}
+
+            buckets = []
+            total_hours = 0
+            for key, label in bucket_defs:
+                row = rows.get(key) or {}
+                cnt = int(row.get("hours_count") or 0)
+                total_hours += cnt
+                buckets.append({
+                    "key": key,
+                    "label": label,
+                    "hours_count": cnt,
+                    "avg_incidents": float(row.get("avg_incidents") or 0.0),
+                    "avg_delay_minutes": float(row.get("avg_delay_minutes") or 0.0),
+                })
+
+            dry_b = next(b for b in buckets if b["key"] == "dry")
+            rain_buckets = [b for b in buckets if b["key"] in ("light_rain", "heavy_rain") and b["hours_count"] > 0]
+            rain_inc_lift = None
+            rain_delay_lift = None
+            if dry_b["hours_count"] > 0 and rain_buckets:
+                rain_hours = sum(b["hours_count"] for b in rain_buckets)
+                rain_avg_inc = sum(b["avg_incidents"] * b["hours_count"] for b in rain_buckets) / rain_hours
+                rain_avg_delay = sum(b["avg_delay_minutes"] * b["hours_count"] for b in rain_buckets) / rain_hours
+                if dry_b["avg_incidents"] > 0:
+                    rain_inc_lift = round(((rain_avg_inc - dry_b["avg_incidents"]) / dry_b["avg_incidents"]) * 100.0, 1)
+                if dry_b["avg_delay_minutes"] > 0:
+                    rain_delay_lift = round(((rain_avg_delay - dry_b["avg_delay_minutes"]) / dry_b["avg_delay_minutes"]) * 100.0, 1)
+
+            return {
+                "buckets": buckets,
+                "rain_incident_lift_pct": rain_inc_lift,
+                "rain_delay_lift_pct": rain_delay_lift,
+                "total_observed_hours": total_hours,
+            }
 
     return dispatch_query(_run_query, _query)

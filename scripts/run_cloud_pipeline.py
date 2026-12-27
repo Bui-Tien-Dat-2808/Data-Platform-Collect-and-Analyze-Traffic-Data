@@ -352,9 +352,31 @@ def _build_dbt_run_command(mode: str, plan: dict) -> list[str]:
     return base_cmd
 
 
+def _build_dbt_test_command(mode: str, plan: dict) -> list[str]:
+    base_cmd = [_resolve_dbt_executable(), "test", "--profiles-dir", "dbt", "--project-dir", "dbt"]
+    if mode == "full" or (plan.get("incidents") and plan.get("weather")):
+        return base_cmd
+    selected: list[str] = []
+    if plan.get("incidents"):
+        selected.extend(INCIDENT_DBT_MODELS)
+    if plan.get("weather"):
+        selected.extend(WEATHER_DBT_MODELS)
+    if selected:
+        return base_cmd + ["--select", *selected]
+    return base_cmd
+
+
+def run_dbt_tests(mode: str, plan: dict, dry_run: bool, env: dict) -> None:
+    """Execute dbt data quality tests and log completion in pipeline_maintenance_log."""
+    _run_step(_build_dbt_test_command(mode, plan), dry_run=dry_run, env=env)
+    if not dry_run:
+        _record_maintenance_completed("dbt_test", datetime.now(VN_TZ).date())
+
+
 def run_cloud_pipeline(
     mode: str = "auto",
     skip_dbt: bool = False,
+    skip_dbt_tests: bool = False,
     dry_run: bool = False,
 ) -> dict:
     """Execute the serverless Direct-S3 traffic, weather, and ML pipeline."""
@@ -401,13 +423,15 @@ def run_cloud_pipeline(
             env=env,
         )
 
-    # 4. Gold layer dbt transformation
+    # 4. Gold layer dbt transformation & automated data quality tests
     if (plan["incidents"] or plan.get("weather")) and not skip_dbt:
         _run_step(
             _build_dbt_run_command(mode, plan),
             dry_run=dry_run,
             env=env,
         )
+        if not skip_dbt_tests:
+            run_dbt_tests(mode, plan, dry_run=dry_run, env=env)
 
     # 6. ML Congestion Training & Forecasting (+1h..+3h)
     if plan.get("ml_retrain"):
@@ -453,6 +477,11 @@ def main() -> int:
         help="Skip dbt run after loading staging tables",
     )
     parser.add_argument(
+        "--skip-dbt-tests",
+        action="store_true",
+        help="Skip dbt test data quality checks after dbt run",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Log planned commands without executing them",
@@ -463,6 +492,7 @@ def main() -> int:
         run_cloud_pipeline(
             mode=args.mode,
             skip_dbt=args.skip_dbt,
+            skip_dbt_tests=args.skip_dbt_tests,
             dry_run=args.dry_run,
         )
         return 0

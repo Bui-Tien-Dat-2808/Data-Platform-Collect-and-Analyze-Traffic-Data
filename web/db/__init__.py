@@ -6,6 +6,7 @@ from web.db.analytics import (
     get_multi_city_comparison,
     get_severity_breakdown,
     get_top_congested_roads,
+    get_weather_traffic_correlation,
 )
 from web.db.forecast import (
     HOURLY_DIURNAL_PROFILE,
@@ -15,6 +16,8 @@ from web.db.forecast import (
     _rush_multiplier,
     get_city_ml_forecast,
     get_city_weather,
+    get_corridor_forecast,
+    get_forecast_backtest_summary,
 )
 from web.db.incidents import (
     _ALL_INCIDENTS_CACHE_TTL_SECONDS,
@@ -85,6 +88,7 @@ __all__ = [
     "get_top_congested_roads",
     "get_multi_city_comparison",
     "get_incident_lifecycle_summary",
+    "get_weather_traffic_correlation",
     "HOURLY_DIURNAL_PROFILE",
     "get_city_weather",
     "_classify_forecast_risk",
@@ -92,4 +96,6 @@ __all__ = [
     "_build_live_fallback_forecast_points",
     "_build_ml_impact_factors",
     "get_city_ml_forecast",
+    "get_forecast_backtest_summary",
+    "get_corridor_forecast",
 ]
