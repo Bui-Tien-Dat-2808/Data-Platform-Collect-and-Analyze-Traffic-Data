@@ -254,6 +254,44 @@ class MLForecastTests(unittest.TestCase):
         executed_sql = "\n".join(str(c.args[0]) for c in mock_cur.execute.call_args_list)
         self.assertNotIn("INSERT INTO ml_model_metrics", executed_sql)
 
+    def test_vn_holiday_and_dow_hour_features(self):
+        from zoneinfo import ZoneInfo
+        from config.vn_holidays import is_vn_holiday
+
+        self.assertTrue(is_vn_holiday(date(2026, 1, 1)))
+        self.assertTrue(is_vn_holiday("2026-04-30"))
+        self.assertTrue(is_vn_holiday("2026-02-17"))  # Tết 2026
+        self.assertTrue(is_vn_holiday("2026-04-26"))  # Giỗ Tổ Hùng Vương 2026
+        self.assertFalse(is_vn_holiday("2026-06-15"))
+
+        friday_eve = datetime(2026, 12, 25, 17, 30, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh"))
+        feat = train_and_forecast._build_feature_row(friday_eve, 50.0, 4.0, 45.0, {})
+        self.assertEqual(feat["is_friday_evening"], 1.0)
+        self.assertEqual(feat["is_monday_morning"], 0.0)
+        self.assertEqual(feat["is_vn_holiday"], 0.0)
+
+        tet_morning = datetime(2026, 2, 17, 8, 0, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh"))
+        feat_tet = train_and_forecast._build_feature_row(tet_morning, 15.0, 2.0, 15.0, {})
+        self.assertEqual(feat_tet["is_vn_holiday"], 1.0)
+
+    def test_evaluate_recent_forecasts_upserts_backtest_rows(self):
+        mock_cur = MagicMock()
+        mock_cur.fetchone.side_effect = [
+            ("pred_traffic_forecast",),
+            ("pred_forecast_backtest",),
+            ("agg_hourly_incident_summary",),
+            ("fact_traffic_incidents",),
+        ]
+        mock_cur.rowcount = 6
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+        count = train_and_forecast.evaluate_recent_forecasts(mock_conn)
+        self.assertEqual(count, 6)
+        mock_conn.commit.assert_called_once()
+        sql_calls = "\n".join(str(c.args[0]) for c in mock_cur.execute.call_args_list)
+        self.assertIn("INSERT INTO pred_forecast_backtest", sql_calls)
+
 
 class S3SilverRetentionTests(unittest.TestCase):
     def test_prune_s3_silver_dry_run_and_delete_filters_expired_keys(self):
@@ -265,26 +303,10 @@ class S3SilverRetentionTests(unittest.TestCase):
                 ]
             }
         ]
-        pages_flow = [
-            {
-                "Contents": [
-                    {
-                        "Key": "traffic_flow/corridor_id=CR1/old.parquet",
-                        "LastModified": datetime(2026, 10, 1, tzinfo=timezone.utc),
-                    },
-                    {
-                        "Key": "traffic_flow/corridor_id=CR1/recent.parquet",
-                        "LastModified": datetime.now(timezone.utc),
-                    },
-                ]
-            }
-        ]
         fake_s3 = MagicMock()
         fake_s3.get_paginator.return_value.paginate.side_effect = [
             pages_incidents,
-            pages_flow,
             pages_incidents,
-            pages_flow,
         ]
 
         with patch("config.storage.get_s3_config", return_value={"bucket_silver": "lakehouse-silver"}), \
@@ -294,9 +316,9 @@ class S3SilverRetentionTests(unittest.TestCase):
 
             deleted_counts = prune_old_snapshots.prune_s3_silver_partitions(retention_days=30, dry_run=False)
 
-        self.assertEqual(dry_counts, {"incidents/": 1, "traffic_flow/": 1})
-        self.assertEqual(deleted_counts, {"incidents/": 1, "traffic_flow/": 1})
-        self.assertEqual(fake_s3.delete_objects.call_count, 2)
+        self.assertEqual(dry_counts, {"incidents/": 1})
+        self.assertEqual(deleted_counts, {"incidents/": 1})
+        self.assertEqual(fake_s3.delete_objects.call_count, 1)
         deleted_keys = [
             obj["Key"]
             for call in fake_s3.delete_objects.call_args_list
@@ -306,7 +328,6 @@ class S3SilverRetentionTests(unittest.TestCase):
             deleted_keys,
             [
                 "incidents/dt=2026-10-01/incidents_2026-10-01.parquet",
-                "traffic_flow/corridor_id=CR1/old.parquet",
             ],
         )
 

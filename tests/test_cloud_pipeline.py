@@ -10,10 +10,10 @@ from unittest.mock import MagicMock, patch
 
 import yaml
 
-from collector import multi_city_collector, tomtom_collector
+from collector import multi_city_collector
 from config import db_config
 from scripts import run_cloud_pipeline
-from spark.jobs import load_incidents_to_postgres, load_to_postgres
+from spark.jobs import load_incidents_to_postgres
 from web import database as web_database
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -133,34 +133,6 @@ class DirectS3CollectorTests(unittest.TestCase):
             )
             self.assertIn("metadata", payload)
 
-    def test_tomtom_flow_collector_direct_s3_without_confluent_kafka(self):
-        fake_client = MagicMock()
-        put_calls = []
-
-        def record_put(client, bucket, key, data, content_type="application/octet-stream"):
-            put_calls.append((bucket, key, json.loads(data.decode("utf-8")), content_type))
-
-        fake_flow = {"status": "SUCCESS", "elapsed_ms": 12.5, "data": {"flowSegmentData": {"currentSpeed": 35}}}
-        with patch.dict(sys.modules, {"confluent_kafka": None}), \
-                patch.object(tomtom_collector, "TOMTOM_API_KEY", "dummy-key"), \
-                patch.object(tomtom_collector, "fetch_traffic_flow", return_value=fake_flow), \
-                patch.object(tomtom_collector, "save_json_atomic"), \
-                patch.object(tomtom_collector.time, "sleep"), \
-                patch("config.storage.get_s3_config", return_value={"bucket_bronze": "lakehouse-bronze"}), \
-                patch("config.storage.get_s3_client", return_value=fake_client), \
-                patch("config.storage.ensure_bucket_exists") as mock_ensure, \
-                patch("config.storage.put_bytes", side_effect=record_put):
-            records = tomtom_collector.run_collector(direct_s3=True)
-
-        self.assertEqual(len(records), 12)
-        mock_ensure.assert_called_once_with(fake_client, "lakehouse-bronze")
-        self.assertEqual(len(put_calls), 1)
-        bucket, key, payload, content_type = put_calls[0]
-        self.assertEqual(bucket, "lakehouse-bronze")
-        self.assertEqual(content_type, "application/json")
-        self.assertRegex(key, r"^tomtom/flow/\d{4}/\d{2}/\d{2}/traffic_raw_\d{8}_\d{6}\.json$")
-        self.assertEqual(len(payload), 12)
-
     def test_multi_city_collector_isolates_single_city_failure(self):
         fake_client = MagicMock()
         put_calls = []
@@ -220,34 +192,22 @@ class CloudOrchestratorTests(unittest.TestCase):
             reference_utc=datetime(2026, 12, 7, 7, 6, 40, tzinfo=timezone.utc),
         )
         self.assertTrue(day_5min["incidents"])
-        self.assertFalse(day_5min["flow"])
         self.assertFalse(day_5min["prune"])
 
-        # 14:15 VN = 07:15 UTC -> incidents + flow
-        day_15min = run_cloud_pipeline.resolve_execution_plan(
-            "auto",
-            reference_utc=datetime(2026, 12, 7, 7, 17, 0, tzinfo=timezone.utc),
-        )
-        self.assertTrue(day_15min["incidents"])
-        self.assertTrue(day_15min["flow"])
-        self.assertFalse(day_15min["prune"])
-
-        # 03:00 VN = 20:00 UTC -> incidents + flow + daily prune
+        # 03:00 VN = 20:00 UTC -> incidents + daily prune
         night_0300 = run_cloud_pipeline.resolve_execution_plan(
             "auto",
             reference_utc=datetime(2026, 12, 6, 20, 3, 0, tzinfo=timezone.utc),
         )
         self.assertTrue(night_0300["incidents"])
-        self.assertTrue(night_0300["flow"])
         self.assertTrue(night_0300["prune"])
 
-        # 03:05 VN = 20:05 UTC -> night off-tick skips all collection
+        # 03:05 VN = 20:05 UTC -> night off-tick skips collection
         night_0305 = run_cloud_pipeline.resolve_execution_plan(
             "auto",
             reference_utc=datetime(2026, 12, 6, 20, 7, 0, tzinfo=timezone.utc),
         )
         self.assertFalse(night_0305["incidents"])
-        self.assertFalse(night_0305["flow"])
         self.assertFalse(night_0305["prune"])
 
     def test_run_cloud_pipeline_dry_run_skips_subprocess(self):
@@ -258,7 +218,6 @@ class CloudOrchestratorTests(unittest.TestCase):
             plan,
             {
                 "incidents": True,
-                "flow": True,
                 "weather": True,
                 "ml_forecast": True,
                 "ml_retrain": False,
@@ -285,60 +244,41 @@ class CloudOrchestratorTests(unittest.TestCase):
             now_utc=vn_0317_utc,
             watermarks={
                 "last_incident_utc": vn_0317_utc - timedelta(minutes=10),
-                "last_flow_vn": vn_0317_utc.astimezone(run_cloud_pipeline.VN_TZ) - timedelta(minutes=10),
                 "last_prune_date_vn": date(2026, 12, 6),
             },
         )
         self.assertFalse(plan_prune["incidents"])
-        self.assertFalse(plan_prune["flow"])
         self.assertTrue(plan_prune["prune"])
 
-        # Same day already pruned -> prune is False; >=25m overnight triggers incidents + flow
+        # Same day already pruned -> prune is False; >=25m overnight triggers incidents
         plan_after_prune = run_cloud_pipeline.resolve_execution_plan(
             "auto",
             now_utc=vn_0317_utc,
             watermarks={
                 "last_incident_utc": vn_0317_utc - timedelta(minutes=26),
-                "last_flow_vn": vn_0317_utc.astimezone(run_cloud_pipeline.VN_TZ) - timedelta(minutes=26),
                 "last_prune_date_vn": date(2026, 12, 7),
             },
         )
         self.assertTrue(plan_after_prune["incidents"])
-        self.assertTrue(plan_after_prune["flow"])
         self.assertFalse(plan_after_prune["prune"])
 
-        # Daytime 14:09 VN = 07:09 UTC: flow runs at >=13m, skips at <13m
+        # Daytime 14:09 VN = 07:09 UTC: incidents always runs
         vn_1409_utc = datetime(2026, 12, 7, 7, 9, 0, tzinfo=timezone.utc)
-        vn_1409_local = vn_1409_utc.astimezone(run_cloud_pipeline.VN_TZ)
-        plan_day_due = run_cloud_pipeline.resolve_execution_plan(
+        plan_day = run_cloud_pipeline.resolve_execution_plan(
             "auto",
             now_utc=vn_1409_utc,
             watermarks={
                 "last_incident_utc": vn_1409_utc - timedelta(minutes=5),
-                "last_flow_vn": vn_1409_local - timedelta(minutes=14),
                 "last_prune_date_vn": date(2026, 12, 7),
             },
         )
-        self.assertTrue(plan_day_due["incidents"])
-        self.assertTrue(plan_day_due["flow"])
-        self.assertFalse(plan_day_due["prune"])
-
-        plan_day_skip = run_cloud_pipeline.resolve_execution_plan(
-            "auto",
-            now_utc=vn_1409_utc,
-            watermarks={
-                "last_incident_utc": vn_1409_utc - timedelta(minutes=5),
-                "last_flow_vn": vn_1409_local - timedelta(minutes=8),
-                "last_prune_date_vn": date(2026, 12, 7),
-            },
-        )
-        self.assertTrue(plan_day_skip["incidents"])
-        self.assertFalse(plan_day_skip["flow"])
+        self.assertTrue(plan_day["incidents"])
+        self.assertFalse(plan_day["prune"])
 
     def test_build_dbt_run_command_scopes_by_executed_branches(self):
         self.assertIn("fact_incident_lifecycle", run_cloud_pipeline.INCIDENT_DBT_MODELS)
         inc_cmd = run_cloud_pipeline._build_dbt_run_command(
-            "auto", {"incidents": True, "flow": False, "prune": False}
+            "auto", {"incidents": True, "weather": False, "prune": False}
         )
         self.assertEqual(
             inc_cmd,
@@ -346,22 +286,21 @@ class CloudOrchestratorTests(unittest.TestCase):
         )
         self.assertIn("fact_incident_lifecycle", inc_cmd)
 
-        flow_cmd = run_cloud_pipeline._build_dbt_run_command(
-            "flow", {"incidents": False, "flow": True, "prune": False}
+        weather_cmd = run_cloud_pipeline._build_dbt_run_command(
+            "weather", {"incidents": False, "weather": True, "prune": False}
         )
         self.assertEqual(
-            flow_cmd,
-            ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.FLOW_DBT_MODELS],
+            weather_cmd,
+            ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.WEATHER_DBT_MODELS],
         )
 
         full_cmd = run_cloud_pipeline._build_dbt_run_command(
-            "full", {"incidents": True, "flow": True, "prune": False}
+            "full", {"incidents": True, "weather": True, "prune": False}
         )
         self.assertEqual(full_cmd, ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt"])
 
     def test_get_db_watermarks_filters_incidents_by_tier1_cities(self):
         last_inc = datetime(2026, 12, 20, 4, 0, tzinfo=timezone.utc)
-        last_flow = datetime(2026, 12, 20, 11, 0)
         last_weather = datetime(2026, 12, 20, 3, 45, tzinfo=timezone.utc)
         last_forecast = datetime(2026, 12, 20, 3, 50, tzinfo=timezone.utc)
         prune_date = date(2026, 12, 20)
@@ -371,8 +310,6 @@ class CloudOrchestratorTests(unittest.TestCase):
         mock_cur.fetchone.side_effect = [
             ("stg_traffic_incidents",),
             (last_inc,),
-            ("stg_traffic_flow",),
-            (last_flow,),
             ("stg_weather_observations",),
             (last_weather,),
             ("pred_traffic_forecast",),
@@ -394,7 +331,6 @@ class CloudOrchestratorTests(unittest.TestCase):
         self.assertEqual(watermarks["last_forecast_utc"], last_forecast)
         self.assertEqual(watermarks["last_prune_date_vn"], prune_date)
         self.assertEqual(watermarks["last_ml_retrain_date_vn"], ml_date)
-        self.assertTrue(watermarks["has_flow_table"])
         tier1_query_calls = [
             call for call in mock_cur.execute.call_args_list
             if "stg_traffic_incidents" in str(call.args[0]) and "WHERE city_id = ANY(%s)" in str(call.args[0])
@@ -411,7 +347,6 @@ class CloudOrchestratorTests(unittest.TestCase):
                 now_utc=vn_1400_utc,
                 watermarks={
                     "last_incident_utc": vn_1400_utc - timedelta(minutes=5),
-                    "last_flow_vn": vn_1400_utc.astimezone(run_cloud_pipeline.VN_TZ) - timedelta(minutes=5),
                     "last_weather_utc": vn_1400_utc - timedelta(minutes=30),
                     "last_forecast_utc": vn_1400_utc - timedelta(minutes=30),
                     "last_prune_date_vn": date(2026, 12, 20),
@@ -423,7 +358,6 @@ class CloudOrchestratorTests(unittest.TestCase):
                 now_utc=vn_1400_utc,
                 watermarks={
                     "last_incident_utc": vn_1400_utc - timedelta(minutes=5),
-                    "last_flow_vn": vn_1400_utc.astimezone(run_cloud_pipeline.VN_TZ) - timedelta(minutes=5),
                     "last_weather_utc": vn_1400_utc - timedelta(minutes=10),
                     "last_forecast_utc": vn_1400_utc - timedelta(minutes=10),
                     "last_prune_date_vn": date(2026, 12, 20),
@@ -448,12 +382,6 @@ class EmptySilverLoaderTests(unittest.TestCase):
                     patch.object(load_incidents_to_postgres, "load_to_postgres") as mock_inc_load:
                 load_incidents_to_postgres.main(lookback_days=1)
             mock_inc_load.assert_not_called()
-
-            empty_flow_dir = Path(tmp_dir) / "empty_flow"
-            empty_flow_dir.mkdir()
-            with patch.object(load_to_postgres, "connect_postgres") as mock_flow_conn:
-                load_to_postgres.load_silver_to_postgres(str(empty_flow_dir), cleanup_after_load=False)
-            mock_flow_conn.assert_not_called()
 
 
 class DeploymentTemplateTests(unittest.TestCase):

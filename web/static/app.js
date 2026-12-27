@@ -17,7 +17,8 @@ import {
   renderHourlyTrendChart,
   renderLifecycleSummary,
   renderSeverityChart,
-  renderTopRoadsChart
+  renderTopRoadsChart,
+  renderWeatherCorrelationChart
 } from './js/analyticsView.js';
 import {
   renderForecastView,
@@ -32,6 +33,7 @@ let popupMarker = null;
 let popupOpen = false;
 let currentCity = 'ALL';
 let analyticsCityId = 'ALL';
+let analyticsHours = 24;
 let forecastCityId = 'ALL';
 let refreshCountdown = REFRESH_INTERVAL_SECONDS;
 let chartInstance = null;
@@ -531,6 +533,20 @@ function setupEventListeners() {
     analyticsCityId = event.target.value;
     loadTrendsData(analyticsCityId);
     resetRefreshTimer();
+  });
+
+  ['btnRange24h', 'btnRange7d'].forEach((btnId) => {
+    document.getElementById(btnId)?.addEventListener('click', (event) => {
+      const hoursVal = Number(event.currentTarget.dataset.hours) || 24;
+      if (hoursVal === analyticsHours) return;
+      analyticsHours = hoursVal;
+      ['btnRange24h', 'btnRange7d'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.setAttribute('aria-pressed', String(Number(el.dataset.hours) === analyticsHours));
+      });
+      loadTrendsData(analyticsCityId);
+      resetRefreshTimer();
+    });
   });
 
   document.getElementById('forecastCitySelect')?.addEventListener('change', (event) => {
@@ -1410,16 +1426,23 @@ async function loadTrendsData(cityId) {
   const cityMeta = cities[cityId];
   const labelText = cityMeta ? `· ${cityMeta.name}` : `· ${cityId}`;
 
-  ['trendCityName', 'severityCityName', 'topRoadsCityName'].forEach((id) => {
+  ['trendCityName', 'severityCityName', 'topRoadsCityName', 'weatherCorrCityName'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.textContent = labelText;
   });
+
+  const trendHeading = document.getElementById('hourlyTrendHeading');
+  if (trendHeading) {
+    trendHeading.textContent = analyticsHours > 24
+      ? 'Xu hướng ùn tắc 7 ngày qua'
+      : 'Xu hướng ùn tắc 24 giờ qua';
+  }
 
   const btnAll = document.getElementById('btnAnalyticsAll');
   if (btnAll) btnAll.hidden = cityId === 'ALL';
 
   try {
-    const result = await fetchJson(`/api/trends?city_id=${encodeURIComponent(cityId)}&hours=24`);
+    const result = await fetchJson(`/api/trends?city_id=${encodeURIComponent(cityId)}&hours=${analyticsHours}`);
     if (reqId !== trendsRequestSequence) return;
     if (result.status !== 'success' || !result.data) {
       throw new Error('Trends API returned unsuccessful status');
@@ -1432,6 +1455,7 @@ async function loadTrendsData(cityId) {
     });
     renderSeverityChart(result.data.severity_breakdown || []);
     renderTopRoadsChart(result.data.top_roads || [], { activeCityId: analyticsCityId });
+    renderWeatherCorrelationChart(result.data.weather_correlation || null);
   } catch (error) {
     if (reqId !== trendsRequestSequence) return;
     console.error('Không thể tải dữ liệu xu hướng:', error);
@@ -1443,6 +1467,7 @@ async function loadTrendsData(cityId) {
     });
     renderSeverityChart([]);
     renderTopRoadsChart([], { activeCityId: analyticsCityId });
+    renderWeatherCorrelationChart(null);
   }
 }
 
@@ -1478,10 +1503,13 @@ async function loadForecastTabData(cityId) {
     if (cityId === currentCity) {
       renderMapWeatherChip(data.weather || null, cityId);
     }
-    renderForecastView(data.weather || null, data.forecast || null, cityId);
+    renderForecastView(data.weather || null, data.forecast || null, cityId, {
+      backtest: data.backtest || null,
+      corridorForecasts: data.corridor_forecasts || []
+    });
   } catch (error) {
     if (reqId !== forecastRequestSequence) return;
     console.error('Không thể tải dự báo ML:', error);
-    renderForecastView(null, null, cityId);
+    renderForecastView(null, null, cityId, { backtest: null, corridorForecasts: [] });
   }
 }

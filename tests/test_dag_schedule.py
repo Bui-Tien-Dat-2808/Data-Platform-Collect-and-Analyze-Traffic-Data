@@ -10,10 +10,9 @@ from zoneinfo import ZoneInfo
 
 from airflow.dags.schedule_utils import (
     should_collect_incidents,
-    should_collect_traffic_flow,
     should_run_daily_retention,
 )
-from collector.tomtom_collector import save_json_atomic
+from collector.multi_city_collector import save_json_atomic
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
@@ -36,32 +35,11 @@ class DagScheduleTests(unittest.TestCase):
                     minute in (0, 30),
                 )
 
-    def test_daytime_flow_runs_every_15_minutes_and_night_every_30(self):
-        scheduled_run = SimpleNamespace(run_type="scheduled")
-
-        for minute in range(0, 60, 5):
-            with self.subTest(period="day", minute=minute):
-                dt = datetime(2026, 12, 7, 14, minute, tzinfo=VN_TZ)
-                self.assertEqual(
-                    should_collect_traffic_flow(logical_date=dt, dag_run=scheduled_run),
-                    minute in (0, 15, 30, 45),
-                )
-
-        for minute in range(0, 60, 5):
-            with self.subTest(period="night", minute=minute):
-                dt = datetime(2026, 12, 7, 1, minute, tzinfo=VN_TZ)
-                self.assertEqual(
-                    should_collect_traffic_flow(logical_date=dt, dag_run=scheduled_run),
-                    minute in (0, 30),
-                )
-
     def test_manual_and_missing_date_behavior(self):
         manual_run = SimpleNamespace(run_type="manual")
         night_off_tick = datetime(2026, 12, 7, 2, 5, tzinfo=VN_TZ)
         self.assertTrue(should_collect_incidents(logical_date=night_off_tick, dag_run=manual_run))
-        self.assertTrue(should_collect_traffic_flow(logical_date=night_off_tick, dag_run=manual_run))
         self.assertTrue(should_collect_incidents(logical_date=None, dag_run=None))
-        self.assertTrue(should_collect_traffic_flow(logical_date=None, dag_run=None))
 
     def test_should_run_daily_retention_only_at_0300_vn_scheduled(self):
         scheduled_run = SimpleNamespace(run_type="scheduled")
@@ -81,16 +59,8 @@ class DagScheduleTests(unittest.TestCase):
     def test_daily_tomtom_request_budget_with_adaptive_schedule(self):
         cities = json.loads((PROJECT_ROOT / "config" / "cities_config.json").read_text(encoding="utf-8"))
         tier1_cities = [c for c in cities if int(c.get("tier", 1)) == 1]
-        corridors_cfg = json.loads(
-            (PROJECT_ROOT / "config" / "hanoi_corridors.json").read_text(encoding="utf-8")
-        )
-        flow_points = sum(
-            len(corridor.get("monitoring_points", []))
-            for corridor in corridors_cfg.get("corridors", [])
-        )
 
         self.assertEqual(len(tier1_cities), 3)
-        self.assertEqual(flow_points, 12)
 
         scheduled = SimpleNamespace(run_type="scheduled")
         incident_runs_per_day = sum(
@@ -102,20 +72,10 @@ class DagScheduleTests(unittest.TestCase):
                 dag_run=scheduled,
             )
         )
-        flow_runs_per_day = sum(
-            1
-            for hour in range(24)
-            for minute in range(0, 60, 5)
-            if should_collect_traffic_flow(
-                logical_date=datetime(2026, 12, 7, hour, minute, tzinfo=VN_TZ),
-                dag_run=scheduled,
-            )
-        )
         self.assertEqual(incident_runs_per_day, 238)
-        self.assertEqual(flow_runs_per_day, 86)
 
-        daily_requests = (len(tier1_cities) * incident_runs_per_day) + (flow_points * flow_runs_per_day)
-        self.assertEqual(daily_requests, 1746)
+        daily_requests = len(tier1_cities) * incident_runs_per_day
+        self.assertEqual(daily_requests, 714)
         self.assertLessEqual(daily_requests, 2500)
 
 
@@ -145,8 +105,8 @@ class SaveJsonAtomicTests(unittest.TestCase):
                     raise PermissionError("file temporarily locked")
                 return real_replace(src, dst)
 
-            with patch("collector.tomtom_collector.os.replace", side_effect=flaky_replace):
-                with patch("collector.tomtom_collector.time.sleep") as sleep_mock:
+            with patch("collector.multi_city_collector.os.replace", side_effect=flaky_replace):
+                with patch("collector.multi_city_collector.time.sleep") as sleep_mock:
                     save_json_atomic(target, {"ok": True}, max_retries=3)
 
             self.assertEqual(attempts["count"], 2)

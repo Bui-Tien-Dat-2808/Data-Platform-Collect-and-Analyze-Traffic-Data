@@ -24,10 +24,10 @@ jobs:
             requirements-cloud.txt
             web/requirements-web.txt
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install dependencies
         run: |
@@ -43,6 +43,9 @@ jobs:
           for f in web/static/js/*.js; do
             node --check "$f"
           done
+
+      - name: Run frontend unit tests
+        run: node --test tests/frontend/*.test.mjs
 
       - name: Parse dbt models and schema tests
         run: dbt parse --profiles-dir dbt --project-dir dbt

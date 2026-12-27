@@ -20,7 +20,7 @@ The platform runs in **Dual-Mode** from a single codebase:
 
 ```mermaid
 flowchart LR
-    API["TomTom Traffic API<br/>(Incidents 3 Tier-1 + Flow 12 pts)"]
+    API["TomTom Traffic API<br/>(Incidents v5 — 3 Tier-1 + 60 Tier-2 On-Demand)"]
     OWM["OpenWeatherMap 2.5 API<br/>(63 Provinces + 3h Forecast)"]
 
     subgraph LOCAL["Mode 1: Local Docker (Enterprise Lakehouse)"]
@@ -49,7 +49,7 @@ flowchart LR
 
 | Layer | Local Docker Mode | Cloud 24/7 Serverless Mode |
 | :--- | :--- | :--- |
-| **Ingestion** | `multi_city_collector.py` & `tomtom_collector.py` -> Kafka; `weather_collector.py` | Direct-S3 mode (`--direct-s3`) without Kafka + `weather_collector.py` (63 provinces) |
+| **Ingestion** | `multi_city_collector.py` -> Kafka; `weather_collector.py` | Direct-S3 mode (`--direct-s3`) without Kafka + `weather_collector.py` (63 provinces) |
 | **Orchestration** | Apache Airflow 2.8 (`dag_traffic_pipeline.py`) | GitHub Actions Cron + DB-watermark `run_cloud_pipeline.py` |
 | **Object Storage (Bronze/Silver)** | **RustFS** (`rustfs/rustfs`, `boto3` S3 API) | **Cloudflare R2** (10 GB Free, $0 egress, ML `.joblib` artifacts) |
 | **Processing** | Pandas & PyArrow Snappy Parquet | Pandas & PyArrow Snappy Parquet |
@@ -63,10 +63,10 @@ flowchart LR
 
 - **63 Provinces & Nationwide Coverage:** Polls 3 Tier-1 cities (`HAN`, `DAD`, `SGN`) 24/7, fetches 60 Tier-2 provinces on demand with 10-minute TTL caching & daily quota guards, and balances Nationwide `ALL` mode with a 30-second cache.
 - **Vietnam Map Sovereignty:** Powered by **Map4D Web SDK v2.4** (`api.map4d.vn`), accurately displaying Biển Đông, Quần đảo Hoàng Sa, and Quần đảo Trường Sa.
-- **3-Tab GIS Dashboard with Independent Selectors:** Live Map (`Bản đồ trực tiếp`), 24h Analytics (`Xu hướng 24h & So sánh` with inline lifecycle KPI chips & 2×2 charts), and ML Forecast (`Dự báo ùn tắc ML`), each with its own province selector defaulting to Nationwide (`ALL`).
-- **Weather & ML Forecasting:** Ingests 63-province OpenWeatherMap 2.5 data + 3-hour forecasts to power `HistGradientBoostingRegressor` (`+1h..+3h` predictions with diurnal/historical live fallback).
+- **3-Tab GIS Dashboard with Independent Selectors:** Live Map (`Bản đồ trực tiếp`), 24h / 7-Day Analytics (`Xu hướng 24h & So sánh` with inline lifecycle KPI chips, 2×2 charts & Weather-Traffic correlation), and ML Forecast (`Dự báo ùn tắc ML` with Top 5 high-risk corridors & Forecast-vs-Actual backtesting), each with its own province selector defaulting to Nationwide (`ALL`).
+- **Weather & ML Forecasting:** Ingests 63-province OpenWeatherMap 2.5 data + 3-hour forecasts, Vietnam holiday calendar & `day_of_week × hour` features to power `HistGradientBoostingRegressor` (`+1h..+3h` predictions, automatic backtesting, and diurnal/historical fallback).
 - **SCD Type 2 Lifecycle & Retention:** Consolidates 5-minute raw snapshots into permanent `fact_incident_lifecycle` MTTC marts with 7-day detail retention (>80% DB storage savings) and optional S3 Silver pruning.
-- **Resilient & Hardened:** Adaptive Day/Night TomTom quota (`1,746` / `2,500 req/day`), Neon pool auto-recovery, CSP & per-IP rate limiting, and GitHub Actions CI gate (`pytest`, `node --check`, `dbt parse`).
+- **Resilient & Hardened:** Adaptive Day/Night TomTom quota (`714` / `2,500 req/day` scheduled + up to `300/day` Tier-2 on-demand), automated `dbt test` + failure alerting, Render zero-DB keep-alive, Neon pool auto-recovery, CSP & per-IP rate limiting, and CI gate (`pytest`, `node --check`, `node --test`, `dbt parse`).
 
 ---
 
@@ -79,8 +79,8 @@ flowchart LR
 | `/api/map-config` | `GET` | Returns public Map4D browser key & SDK version from `.env` |
 | `/api/cities` | `GET` | Returns all 63 Vietnamese provinces grouped with `region` and `tier` |
 | `/api/dashboard` | `GET` | Composite payload (`kpi`, `incidents`, `map_incidents`, `distribution`) with single `ensure_city_fresh()` |
-| `/api/trends` | `GET` | 24h deduplicated hourly series, multi-city comparison, 6-tier severity breakdown, top 5 roads & MTTC lifecycle summary |
-| `/api/weather-forecast` | `GET` | Returns current weather (`pressure_hpa`, `clouds_pct`, 30m on-demand cache) & `+1h..+3h` ML forecast (`current`, `points`, `factors`, `model_info`) |
+| `/api/trends` | `GET` | 24h / 7-day deduplicated hourly series, multi-city comparison, 6-tier severity breakdown, top 5 roads, MTTC lifecycle & weather-traffic correlation |
+| `/api/weather-forecast` | `GET` | Returns current weather (`pressure_hpa`, `clouds_pct`, 30m cache), `+1h..+3h` ML forecast, Top 5 high-risk corridors & forecast-vs-actual backtest |
 | `/api/incidents`, `/api/kpi`, `/api/distribution` | `GET` | Granular per-city / `ALL` endpoints (backward-compatible) |
 
 ---

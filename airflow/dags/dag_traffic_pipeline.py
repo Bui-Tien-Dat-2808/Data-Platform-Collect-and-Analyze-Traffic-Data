@@ -13,13 +13,11 @@ if _DAGS_DIR not in sys.path:
 try:
     from airflow.dags.schedule_utils import (
         should_collect_incidents,
-        should_collect_traffic_flow,
         should_run_daily_retention,
     )
 except ImportError:
     from schedule_utils import (
         should_collect_incidents,
-        should_collect_traffic_flow,
         should_run_daily_retention,
     )
 
@@ -36,7 +34,7 @@ default_args = {
 with DAG(
     'traffic_data_platform_pipeline',
     default_args=default_args,
-    description='Automated Tier-1 multi-city incidents, Hanoi flow, city sync, dbt, and retention',
+    description='Automated Tier-1 multi-city incidents, city sync, dbt, and retention',
     schedule_interval='*/5 * * * *',  # Every 5 minutes with Day/Night adaptive gating
     catchup=False,
     max_active_runs=1,
@@ -68,41 +66,13 @@ with DAG(
         bash_command='python /opt/airflow/spark/jobs/load_incidents_to_postgres.py',
     )
 
-    # 2. Traffic Flow branch (12 Hanoi corridor points): 15 min daytime, 30 min overnight.
-    task_check_flow_schedule = ShortCircuitOperator(
-        task_id='should_collect_traffic_flow',
-        python_callable=should_collect_traffic_flow,
-        ignore_downstream_trigger_rules=False,
-    )
-
-    task_ingest_flow_bronze = BashOperator(
-        task_id='publish_traffic_flow_to_kafka',
-        bash_command='cd /opt/airflow && python collector/tomtom_collector.py',
-    )
-
     task_drain_kafka_to_bronze = BashOperator(
         task_id='drain_kafka_batches_to_bronze',
         bash_command='cd /opt/airflow && python spark/jobs/kafka_to_bronze.py',
         trigger_rule='none_failed_min_one_success',
     )
 
-    task_spark_silver_flow = BashOperator(
-        task_id='silver_clean_traffic_flow',
-        bash_command=(
-            'cd /opt/airflow && python spark/jobs/bronze_to_silver.py '
-            '--latest-minio-batch --output /tmp/traffic_flow_silver/{{ ts_nodash }}'
-        ),
-    )
-
-    task_load_flow_postgres = BashOperator(
-        task_id='load_flow_silver_to_postgres',
-        bash_command=(
-            'cd /opt/airflow && python spark/jobs/load_to_postgres.py '
-            '/tmp/traffic_flow_silver/{{ ts_nodash }} --cleanup-after-load'
-        ),
-    )
-
-    # 3. Single-source city sync + Gold dbt build & tests.
+    # 2. Single-source city sync + Gold dbt build & tests.
     task_sync_cities = BashOperator(
         task_id='sync_cities_catalog',
         bash_command='python /opt/airflow/config/sync_cities.py',
@@ -113,9 +83,9 @@ with DAG(
         task_id='dbt_run_gold_models',
         bash_command=(
             'cd /opt/airflow/dbt && dbt run --select '
-            'dim_city dim_corridor dim_incident_type '
+            'dim_city dim_incident_type '
             'fact_traffic_incidents agg_hourly_incident_summary '
-            'fact_traffic_flow_15min fact_hourly_traffic_summary'
+            'fact_incident_lifecycle'
         ),
     )
 
@@ -123,13 +93,13 @@ with DAG(
         task_id='dbt_test_gold_models',
         bash_command=(
             'cd /opt/airflow/dbt && dbt test --select '
-            'dim_city dim_corridor dim_incident_type '
+            'dim_city dim_incident_type '
             'fact_traffic_incidents agg_hourly_incident_summary '
-            'fact_traffic_flow_15min fact_hourly_traffic_summary'
+            'fact_incident_lifecycle'
         ),
     )
 
-    # 4. Daily rolling retention pruning at 03:00 AM VN.
+    # 3. Daily rolling retention pruning at 03:00 AM VN.
     task_check_retention_schedule = ShortCircuitOperator(
         task_id='should_run_daily_retention',
         python_callable=should_run_daily_retention,
@@ -141,11 +111,15 @@ with DAG(
         bash_command='python /opt/airflow/spark/jobs/prune_old_snapshots.py',
     )
 
-    task_check_incidents_schedule >> task_ingest_incidents_bronze
-    task_check_flow_schedule >> task_ingest_flow_bronze
-    [task_ingest_incidents_bronze, task_ingest_flow_bronze] >> task_drain_kafka_to_bronze
-
-    [task_drain_kafka_to_bronze, task_ingest_incidents_bronze] >> task_spark_silver_incidents >> task_load_incidents_postgres
-    [task_drain_kafka_to_bronze, task_ingest_flow_bronze] >> task_spark_silver_flow >> task_load_flow_postgres
-    [task_load_incidents_postgres, task_load_flow_postgres] >> task_sync_cities >> task_dbt_run >> task_dbt_test
-    task_dbt_test >> task_check_retention_schedule >> task_prune_old_snapshots
+    (
+        task_check_incidents_schedule
+        >> task_ingest_incidents_bronze
+        >> task_drain_kafka_to_bronze
+        >> task_spark_silver_incidents
+        >> task_load_incidents_postgres
+        >> task_sync_cities
+        >> task_dbt_run
+        >> task_dbt_test
+        >> task_check_retention_schedule
+        >> task_prune_old_snapshots
+    )

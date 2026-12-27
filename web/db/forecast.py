@@ -574,3 +574,254 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
             }
 
     return dispatch_query(_run_query, _query)
+
+
+def get_forecast_backtest_summary(city_id: str, hours: int = 72) -> Dict[str, Any]:
+    """
+    Retrieve recent forecast-vs-actual evaluation points from pred_forecast_backtest
+    so the UI can visualize real-world accuracy over time.
+    """
+    normalized_id = str(city_id).strip().upper()
+    window_hours = max(12, min(168, int(hours)))
+    empty_result: Dict[str, Any] = {
+        "points": [],
+        "avg_error_incidents": None,
+        "accuracy_pct": None,
+        "sample_count": 0,
+    }
+
+    single_query = """
+        WITH latest_eval AS (
+            SELECT DISTINCT ON (forecast_for_vn)
+                forecast_for_vn,
+                predicted_incidents,
+                actual_incidents,
+                abs_error_incidents
+            FROM pred_forecast_backtest
+            WHERE city_id = %s
+              AND forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+            ORDER BY forecast_for_vn DESC, horizon_hours ASC
+            LIMIT 16
+        )
+        SELECT
+            TO_CHAR(forecast_for_vn, 'YYYY-MM-DD HH24:MI') AS forecast_for_vn,
+            TO_CHAR(forecast_for_vn, 'DD/MM HH24:00') AS hour_label,
+            ROUND(predicted_incidents::NUMERIC, 1)::FLOAT AS predicted_incidents,
+            ROUND(actual_incidents::NUMERIC, 1)::FLOAT AS actual_incidents,
+            ROUND(abs_error_incidents::NUMERIC, 1)::FLOAT AS abs_error_incidents
+        FROM latest_eval
+        ORDER BY forecast_for_vn ASC;
+    """
+
+    all_query = """
+        WITH per_city_slot AS (
+            SELECT DISTINCT ON (city_id, forecast_for_vn)
+                city_id,
+                forecast_for_vn,
+                predicted_incidents,
+                actual_incidents
+            FROM pred_forecast_backtest
+            WHERE forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+            ORDER BY city_id ASC, forecast_for_vn DESC, horizon_hours ASC
+        ),
+        grouped AS (
+            SELECT
+                forecast_for_vn,
+                SUM(predicted_incidents) AS predicted_incidents,
+                SUM(actual_incidents) AS actual_incidents,
+                ABS(SUM(predicted_incidents) - SUM(actual_incidents)) AS abs_error_incidents
+            FROM per_city_slot
+            GROUP BY forecast_for_vn
+            ORDER BY forecast_for_vn DESC
+            LIMIT 16
+        )
+        SELECT
+            TO_CHAR(forecast_for_vn, 'YYYY-MM-DD HH24:MI') AS forecast_for_vn,
+            TO_CHAR(forecast_for_vn, 'DD/MM HH24:00') AS hour_label,
+            ROUND(predicted_incidents::NUMERIC, 1)::FLOAT AS predicted_incidents,
+            ROUND(actual_incidents::NUMERIC, 1)::FLOAT AS actual_incidents,
+            ROUND(abs_error_incidents::NUMERIC, 1)::FLOAT AS abs_error_incidents
+        FROM grouped
+        ORDER BY forecast_for_vn ASC;
+    """
+
+    def _query(conn):
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT to_regclass('public.pred_forecast_backtest') IS NOT NULL AS exists;")
+            if not bool((cur.fetchone() or {}).get("exists")):
+                return dict(empty_result)
+            if normalized_id == "ALL":
+                cur.execute(all_query, (window_hours,))
+            else:
+                cur.execute(single_query, (normalized_id, window_hours))
+            rows = [dict(r) for r in cur.fetchall()]
+            if not rows:
+                return dict(empty_result)
+
+            avg_err = round(sum(float(r["abs_error_incidents"]) for r in rows) / len(rows), 1)
+            total_actual = sum(max(1.0, float(r["actual_incidents"])) for r in rows)
+            total_abs_err = sum(float(r["abs_error_incidents"]) for r in rows)
+            acc = round(max(0.0, min(99.0, (1.0 - (total_abs_err / total_actual)) * 100.0)), 1)
+            return {
+                "points": rows,
+                "avg_error_incidents": avg_err,
+                "accuracy_pct": acc,
+                "sample_count": len(rows),
+            }
+
+    return dispatch_query(_run_query, _query)
+
+
+def get_corridor_forecast(
+    city_id: str,
+    forecast_points: Optional[List[Dict[str, Any]]] = None,
+    weather_row: Optional[Dict[str, Any]] = None,
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """
+    Predict Top N high-risk road corridors over the next +1h..+3h by combining
+    7-day historical recurrence during the upcoming VN target hours with live
+    delay severity and current/upcoming rain intensity.
+    """
+    normalized_id = str(city_id).strip().upper()
+    top_n = max(1, min(10, int(limit)))
+
+    vn_now = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
+    target_hours: List[int] = []
+    hour_labels: Dict[int, str] = {}
+    for pt in forecast_points or []:
+        lbl = str(pt.get("hour_label") or "")
+        if len(lbl) >= 2 and lbl[:2].isdigit():
+            h = int(lbl[:2]) % 24
+            if h not in target_hours:
+                target_hours.append(h)
+                hour_labels[h] = lbl
+    if not target_hours:
+        for step in (1, 2, 3):
+            dt = vn_now + timedelta(hours=step)
+            target_hours.append(dt.hour)
+            hour_labels[dt.hour] = dt.strftime("%H:00")
+
+    rain_now = float((weather_row or {}).get("rain_1h_mm") or 0.0)
+    rain_3h = float((weather_row or {}).get("forecast_rain_3h_mm") or 0.0)
+    rain_peak = max(rain_now, rain_3h)
+    rain_mult = 1.25 if rain_peak >= 5.0 else (1.12 if rain_peak >= 1.0 else 1.0)
+
+    history_query = """
+        WITH recent AS (
+            SELECT
+                f.city_id,
+                COALESCE(c.city_name, f.city_name, f.city_id) AS city_name,
+                TRIM(COALESCE(NULLIF(f.road_from, ''), NULLIF(f.road_to, ''), 'Tuyến đường chưa rõ')) AS road_name,
+                f.hour_key,
+                f.date_key,
+                MAX(COALESCE(f.delay_minutes, 0)) AS max_delay,
+                MAX(COALESCE(f.length_km, 0)) AS max_length
+            FROM fact_traffic_incidents f
+            LEFT JOIN dim_city c ON c.city_id = f.city_id
+            WHERE (%s = 'ALL' OR f.city_id = %s)
+              AND f.fetched_at_utc >= NOW() - INTERVAL '7 days'
+              AND f.hour_key = ANY(%s)
+              AND COALESCE(NULLIF(TRIM(f.road_from), ''), NULLIF(TRIM(f.road_to), '')) IS NOT NULL
+            GROUP BY 1, 2, 3, 4, 5
+        ),
+        live_latest AS (
+            SELECT city_id, MAX(fetched_at_utc) AS max_utc
+            FROM fact_traffic_incidents
+            WHERE (%s = 'ALL' OR city_id = %s)
+            GROUP BY city_id
+        ),
+        live_roads AS (
+            SELECT
+                f.city_id,
+                TRIM(COALESCE(NULLIF(f.road_from, ''), NULLIF(f.road_to, ''), 'Tuyến đường chưa rõ')) AS road_name,
+                MAX(COALESCE(f.delay_minutes, 0)) AS live_delay
+            FROM fact_traffic_incidents f
+            JOIN live_latest l ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc
+            GROUP BY 1, 2
+        ),
+        agg AS (
+            SELECT
+                r.city_id,
+                r.city_name,
+                r.road_name,
+                COUNT(*)::INT AS recurrence_count,
+                ROUND(AVG(r.max_delay)::NUMERIC, 1)::FLOAT AS hist_avg_delay,
+                ROUND(MAX(r.max_delay)::NUMERIC, 1)::FLOAT AS hist_max_delay,
+                COALESCE(MAX(lr.live_delay), 0)::FLOAT AS current_delay_minutes,
+                (ARRAY_AGG(r.hour_key ORDER BY r.max_delay DESC, r.date_key DESC))[1]::INT AS peak_hour_key
+            FROM recent r
+            LEFT JOIN live_roads lr ON lr.city_id = r.city_id AND lr.road_name = r.road_name
+            GROUP BY r.city_id, r.city_name, r.road_name
+        )
+        SELECT
+            city_id,
+            city_name,
+            road_name,
+            recurrence_count,
+            hist_avg_delay,
+            hist_max_delay,
+            current_delay_minutes,
+            peak_hour_key
+        FROM agg
+        ORDER BY (recurrence_count * 2.0 + hist_avg_delay + current_delay_minutes * 0.7) DESC, hist_max_delay DESC
+        LIMIT %s;
+    """
+
+    live_only_query = """
+        WITH live_latest AS (
+            SELECT city_id, MAX(fetched_at_utc) AS max_utc
+            FROM fact_traffic_incidents
+            WHERE (%s = 'ALL' OR city_id = %s)
+            GROUP BY city_id
+        )
+        SELECT
+            f.city_id,
+            COALESCE(c.city_name, f.city_name, f.city_id) AS city_name,
+            TRIM(COALESCE(NULLIF(f.road_from, ''), NULLIF(f.road_to, ''), 'Tuyến đường chưa rõ')) AS road_name,
+            1::INT AS recurrence_count,
+            ROUND(COALESCE(f.delay_minutes, 0)::NUMERIC, 1)::FLOAT AS hist_avg_delay,
+            ROUND(COALESCE(f.delay_minutes, 0)::NUMERIC, 1)::FLOAT AS hist_max_delay,
+            ROUND(COALESCE(f.delay_minutes, 0)::NUMERIC, 1)::FLOAT AS current_delay_minutes,
+            %s::INT AS peak_hour_key
+        FROM fact_traffic_incidents f
+        JOIN live_latest l ON f.city_id = l.city_id AND f.fetched_at_utc = l.max_utc
+        LEFT JOIN dim_city c ON c.city_id = f.city_id
+        WHERE COALESCE(NULLIF(TRIM(f.road_from), ''), NULLIF(TRIM(f.road_to), '')) IS NOT NULL
+        ORDER BY f.delay_minutes DESC NULLS LAST, f.length_km DESC NULLS LAST
+        LIMIT %s;
+    """
+
+    def _query(conn):
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT to_regclass('public.fact_traffic_incidents') IS NOT NULL AS exists;")
+            if not bool((cur.fetchone() or {}).get("exists")):
+                return []
+            cur.execute(
+                history_query,
+                (normalized_id, normalized_id, target_hours, normalized_id, normalized_id, top_n),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            if not rows:
+                cur.execute(live_only_query, (normalized_id, normalized_id, target_hours[0], top_n))
+                rows = [dict(r) for r in cur.fetchall()]
+
+            results: List[Dict[str, Any]] = []
+            for row in rows:
+                cur_d = float(row.get("current_delay_minutes") or 0.0)
+                hist_d = float(row.get("hist_avg_delay") or 0.0)
+                base_d = (0.55 * hist_d + 0.45 * cur_d) if cur_d > 0 else hist_d
+                pred_d = round(max(1.0, base_d * rain_mult), 1)
+                peak_h = int(row.get("peak_hour_key") or target_hours[0]) % 24
+                results.append({
+                    "city_id": row.get("city_id"),
+                    "city_name": row.get("city_name") or row.get("city_id"),
+                    "road_name": row.get("road_name") or "Tuyến đường chưa rõ",
+                    "current_delay_minutes": round(cur_d, 1),
+                    "predicted_delay_minutes": pred_d,
+                    "peak_hour_label": hour_labels.get(peak_h, f"{peak_h:02d}:00"),
+                    "recurrence_count": int(row.get("recurrence_count") or 1),
+                })
+            return results
+
+    return dispatch_query(_run_query, _query)

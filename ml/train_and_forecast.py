@@ -33,6 +33,7 @@ if str(PROJECT_ROOT) not in sys.path:
 load_dotenv(PROJECT_ROOT / ".env")
 
 from config.db_config import connect_postgres
+from config.vn_holidays import is_vn_holiday
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 CITIES_CONFIG_PATH = PROJECT_ROOT / "config" / "cities_config.json"
@@ -46,8 +47,13 @@ FEATURE_COLUMNS = [
     "hour_sin",
     "hour_cos",
     "day_of_week",
+    "dow_sin",
+    "dow_cos",
     "is_weekend",
     "is_rush_hour",
+    "is_friday_evening",
+    "is_monday_morning",
+    "is_vn_holiday",
     "lag_1h_incidents",
     "lag_1h_delay",
     "rolling_3h_incidents",
@@ -94,6 +100,22 @@ def ensure_ml_tables(cur) -> None:
             rmse_incidents DOUBLE PRECISION,
             mae_delay DOUBLE PRECISION
         );
+
+        CREATE TABLE IF NOT EXISTS pred_forecast_backtest (
+            city_id VARCHAR(20) NOT NULL,
+            forecast_for_vn TIMESTAMP NOT NULL,
+            horizon_hours INTEGER NOT NULL,
+            predicted_incidents DOUBLE PRECISION NOT NULL,
+            actual_incidents DOUBLE PRECISION NOT NULL,
+            abs_error_incidents DOUBLE PRECISION NOT NULL,
+            predicted_delay DOUBLE PRECISION NOT NULL,
+            actual_delay DOUBLE PRECISION NOT NULL,
+            abs_error_delay DOUBLE PRECISION NOT NULL,
+            evaluated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (city_id, forecast_for_vn, horizon_hours)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pred_backtest_city_time
+            ON pred_forecast_backtest (city_id, forecast_for_vn DESC);
         """
     )
 
@@ -131,11 +153,41 @@ def _load_training_dataframe(conn) -> pd.DataFrame:
         if _table_exists(cur, "mart_traffic_weather_features"):
             cur.execute(
                 """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'mart_traffic_weather_features';
+                """
+            )
+            mart_cols = {row[0] for row in cur.fetchall()}
+            dow_sin_sql = "dow_sin" if "dow_sin" in mart_cols else "SIN(2 * PI() * day_of_week / 7.0) AS dow_sin"
+            dow_cos_sql = "dow_cos" if "dow_cos" in mart_cols else "COS(2 * PI() * day_of_week / 7.0) AS dow_cos"
+            fri_sql = (
+                "CASE WHEN is_friday_evening THEN 1.0 ELSE 0.0 END AS is_friday_evening"
+                if "is_friday_evening" in mart_cols
+                else "CASE WHEN day_of_week = 5 AND hour_key BETWEEN 16 AND 20 THEN 1.0 ELSE 0.0 END AS is_friday_evening"
+            )
+            mon_sql = (
+                "CASE WHEN is_monday_morning THEN 1.0 ELSE 0.0 END AS is_monday_morning"
+                if "is_monday_morning" in mart_cols
+                else "CASE WHEN day_of_week = 1 AND hour_key BETWEEN 7 AND 9 THEN 1.0 ELSE 0.0 END AS is_monday_morning"
+            )
+            hol_sql = (
+                "CASE WHEN is_vn_holiday THEN 1.0 ELSE 0.0 END AS is_vn_holiday"
+                if "is_vn_holiday" in mart_cols
+                else "0.0 AS is_vn_holiday"
+            )
+            cur.execute(
+                f"""
                 SELECT
                     city_id, date_key, hour_key,
                     hour_sin, hour_cos, day_of_week,
+                    {dow_sin_sql},
+                    {dow_cos_sql},
                     CASE WHEN is_weekend THEN 1.0 ELSE 0.0 END AS is_weekend,
                     CASE WHEN is_rush_hour THEN 1.0 ELSE 0.0 END AS is_rush_hour,
+                    {fri_sql},
+                    {mon_sql},
+                    {hol_sql},
                     lag_1h_incidents, lag_1h_delay, rolling_3h_incidents,
                     rain_1h_mm,
                     CASE WHEN is_raining THEN 1.0 ELSE 0.0 END AS is_raining,
@@ -149,7 +201,10 @@ def _load_training_dataframe(conn) -> pd.DataFrame:
             rows = cur.fetchall()
             cols = [desc[0] for desc in cur.description]
             if rows:
-                return pd.DataFrame(rows, columns=cols)
+                df_mart = pd.DataFrame(rows, columns=cols)
+                if "is_vn_holiday" not in mart_cols and "date_key" in df_mart.columns:
+                    df_mart["is_vn_holiday"] = df_mart["date_key"].map(lambda d: 1.0 if is_vn_holiday(d) else 0.0)
+                return df_mart
 
         if not _table_exists(cur, "fact_traffic_incidents"):
             return pd.DataFrame(
@@ -381,8 +436,13 @@ def _build_feature_row(
         "hour_sin": round(math.sin(2.0 * math.pi * hour / 24.0), 6),
         "hour_cos": round(math.cos(2.0 * math.pi * hour / 24.0), 6),
         "day_of_week": float(pg_dow),
+        "dow_sin": round(math.sin(2.0 * math.pi * pg_dow / 7.0), 6),
+        "dow_cos": round(math.cos(2.0 * math.pi * pg_dow / 7.0), 6),
         "is_weekend": 1.0 if pg_dow in (0, 6) else 0.0,
         "is_rush_hour": 1.0 if (7 <= hour <= 9 or 17 <= hour <= 19) else 0.0,
+        "is_friday_evening": 1.0 if (pg_dow == 5 and 16 <= hour <= 20) else 0.0,
+        "is_monday_morning": 1.0 if (pg_dow == 1 and 7 <= hour <= 9) else 0.0,
+        "is_vn_holiday": 1.0 if is_vn_holiday(target_vn) else 0.0,
         "lag_1h_incidents": float(lag_1h_incidents),
         "lag_1h_delay": float(lag_1h_delay),
         "rolling_3h_incidents": float(rolling_3h_incidents),
@@ -419,6 +479,22 @@ def _prepare_training_frame(
 
     work["city_baseline_incidents"] = work["city_id"].map(lambda c: city_stats[c]["incidents"]).astype(float)
     work["city_baseline_delay"] = work["city_id"].map(lambda c: city_stats[c]["delay"]).astype(float)
+
+    dow_series = work["day_of_week"].astype(float) if "day_of_week" in work.columns else pd.Series(0.0, index=work.index)
+    hour_series = work["hour_key"].astype(float) if "hour_key" in work.columns else pd.Series(0.0, index=work.index)
+    if "dow_sin" not in work.columns:
+        work["dow_sin"] = np.round(np.sin(2.0 * np.pi * dow_series / 7.0), 6)
+    if "dow_cos" not in work.columns:
+        work["dow_cos"] = np.round(np.cos(2.0 * np.pi * dow_series / 7.0), 6)
+    if "is_friday_evening" not in work.columns:
+        work["is_friday_evening"] = ((dow_series == 5) & (hour_series >= 16) & (hour_series <= 20)).astype(float)
+    if "is_monday_morning" not in work.columns:
+        work["is_monday_morning"] = ((dow_series == 1) & (hour_series >= 7) & (hour_series <= 9)).astype(float)
+    if "is_vn_holiday" not in work.columns:
+        if "date_key" in work.columns:
+            work["is_vn_holiday"] = work["date_key"].map(lambda d: 1.0 if is_vn_holiday(d) else 0.0).astype(float)
+        else:
+            work["is_vn_holiday"] = 0.0
 
     return work, city_mapping, city_stats
 
@@ -628,6 +704,104 @@ def generate_forecasts(
     return forecasts
 
 
+def evaluate_recent_forecasts(conn) -> int:
+    """Compare realized hourly actuals against past +1h..+3h predictions and upsert pred_forecast_backtest."""
+    with conn.cursor() as cur:
+        if not _table_exists(cur, "pred_traffic_forecast") or not _table_exists(cur, "pred_forecast_backtest"):
+            return 0
+        has_agg = _table_exists(cur, "agg_hourly_incident_summary")
+        has_fact = _table_exists(cur, "fact_traffic_incidents")
+        if not has_agg and not has_fact:
+            return 0
+
+        if has_agg:
+            actuals_cte = """
+                actuals AS (
+                    SELECT
+                        city_id,
+                        (date_key::timestamp + make_interval(hours => hour_key)) AS slot_vn,
+                        COALESCE(SUM(total_incidents), 0)::DOUBLE PRECISION AS actual_incidents,
+                        CASE
+                            WHEN COALESCE(SUM(total_incidents), 0) > 0
+                            THEN (SUM(COALESCE(avg_delay_minutes, 0) * total_incidents) / SUM(total_incidents))::DOUBLE PRECISION
+                            ELSE 0.0
+                        END AS actual_delay
+                    FROM agg_hourly_incident_summary
+                    WHERE (date_key::timestamp + make_interval(hours => hour_key))
+                          >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '7 days'
+                    GROUP BY city_id, date_key, hour_key
+                )
+            """
+        else:
+            actuals_cte = """
+                fact_deduped AS (
+                    SELECT
+                        city_id,
+                        DATE_TRUNC('hour', fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh') AS slot_vn,
+                        incident_id,
+                        MAX(delay_minutes) AS delay_minutes
+                    FROM fact_traffic_incidents
+                    WHERE fetched_at_utc >= NOW() - INTERVAL '7 days'
+                    GROUP BY 1, 2, 3
+                ),
+                actuals AS (
+                    SELECT
+                        city_id,
+                        slot_vn,
+                        COUNT(*)::DOUBLE PRECISION AS actual_incidents,
+                        COALESCE(AVG(delay_minutes), 0.0)::DOUBLE PRECISION AS actual_delay
+                    FROM fact_deduped
+                    GROUP BY 1, 2
+                )
+            """
+
+        cur.execute(
+            f"""
+            WITH {actuals_cte}
+            INSERT INTO pred_forecast_backtest (
+                city_id,
+                forecast_for_vn,
+                horizon_hours,
+                predicted_incidents,
+                actual_incidents,
+                abs_error_incidents,
+                predicted_delay,
+                actual_delay,
+                abs_error_delay,
+                evaluated_at_utc
+            )
+            SELECT
+                p.city_id,
+                p.forecast_for_vn,
+                p.horizon_hours,
+                p.predicted_incidents,
+                a.actual_incidents,
+                ROUND(ABS(p.predicted_incidents - a.actual_incidents)::NUMERIC, 2)::DOUBLE PRECISION,
+                p.predicted_avg_delay_minutes,
+                ROUND(a.actual_delay::NUMERIC, 2)::DOUBLE PRECISION,
+                ROUND(ABS(p.predicted_avg_delay_minutes - a.actual_delay)::NUMERIC, 2)::DOUBLE PRECISION,
+                NOW()
+            FROM pred_traffic_forecast p
+            JOIN actuals a
+              ON a.city_id = p.city_id
+             AND a.slot_vn = DATE_TRUNC('hour', p.forecast_for_vn)
+            WHERE p.forecast_for_vn <= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '1 hour'
+              AND p.forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '7 days'
+            ON CONFLICT (city_id, forecast_for_vn, horizon_hours) DO UPDATE SET
+                predicted_incidents = EXCLUDED.predicted_incidents,
+                actual_incidents = EXCLUDED.actual_incidents,
+                abs_error_incidents = EXCLUDED.abs_error_incidents,
+                predicted_delay = EXCLUDED.predicted_delay,
+                actual_delay = EXCLUDED.actual_delay,
+                abs_error_delay = EXCLUDED.abs_error_delay,
+                evaluated_at_utc = EXCLUDED.evaluated_at_utc;
+            """
+        )
+        affected = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+    conn.commit()
+    return affected
+
+
 def run_train_and_forecast(mode: str = "auto", dry_run: bool = False) -> Dict[str, Any]:
     """Run ML training/evaluation (when due or >=48 rows) and generate +1h..+3h forecasts."""
     conn = connect_postgres()
@@ -727,12 +901,23 @@ def run_train_and_forecast(mode: str = "auto", dry_run: bool = False) -> Dict[st
             conn.commit()
             logger.info("Upserted %d forecast points into pred_traffic_forecast.", len(forecasts))
 
+        backtest_rows = 0
+        if not dry_run:
+            try:
+                backtest_rows = evaluate_recent_forecasts(conn)
+                if backtest_rows > 0:
+                    logger.info("Evaluated %d forecast-vs-actual backtest rows.", backtest_rows)
+            except Exception as exc:
+                logger.warning("Skipping forecast backtest evaluation (fail-open): %s", exc)
+                conn.rollback()
+
         return {
             "mode": mode,
             "training_rows": int(len(valid_df)),
             "model_type": bundle["model_type"] if bundle else "baseline_weather_weighted",
             "mae_incidents": bundle.get("mae_incidents") if bundle else None,
             "forecast_count": len(forecasts),
+            "backtest_rows": backtest_rows,
             "dry_run": dry_run,
         }
     finally:

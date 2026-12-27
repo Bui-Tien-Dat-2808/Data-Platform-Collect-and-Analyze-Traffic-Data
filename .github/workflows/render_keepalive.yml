@@ -1,0 +1,20 @@
+name: Render Keep-Alive Health Ping
+
+on:
+  schedule:
+    # Ping every 10 minutes during Vietnam daytime/evening (06:00-23:59 VN = 23:00-16:59 UTC).
+    # Calls zero-DB /api/health so Render stays warm while Neon Postgres remains auto-suspended.
+    - cron: "*/10 23,0-16 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: render-keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping Render /api/health (zero-DB liveness)
+        run: curl -fsS --max-time 25 https://urban-traffic-intelligence-d1m3.onrender.com/api/health

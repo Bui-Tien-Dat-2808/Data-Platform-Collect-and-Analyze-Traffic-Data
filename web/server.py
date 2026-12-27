@@ -28,8 +28,11 @@ from web.database import (
     get_severity_breakdown,
     get_top_congested_roads,
     get_incident_lifecycle_summary,
+    get_weather_traffic_correlation,
     get_city_weather,
     get_city_ml_forecast,
+    get_forecast_backtest_summary,
+    get_corridor_forecast,
 )
 from web.on_demand import ensure_city_fresh, ensure_weather_fresh
 
@@ -293,7 +296,8 @@ def api_get_trends(
         city_comparison = get_multi_city_comparison()
         severity_breakdown = get_severity_breakdown(city_id)
         top_roads = get_top_congested_roads(city_id, limit=5)
-        lifecycle = get_incident_lifecycle_summary(city_id)
+        lifecycle = get_incident_lifecycle_summary(city_id, hours=hours)
+        weather_correlation = get_weather_traffic_correlation(city_id, hours=max(hours, 168))
         return {
             "status": "success",
             "city_id": city_id,
@@ -304,6 +308,7 @@ def api_get_trends(
                 "severity_breakdown": severity_breakdown,
                 "top_roads": top_roads,
                 "lifecycle": lifecycle,
+                "weather_correlation": weather_correlation,
             },
         }
     except Exception:
@@ -329,12 +334,16 @@ def api_get_weather_forecast(
         ensure_weather_fresh(city_id)
         weather = get_city_weather(city_id)
         forecast = get_city_ml_forecast(city_id)
+        backtest = get_forecast_backtest_summary(city_id)
+        corridor_forecasts = get_corridor_forecast(city_id, (forecast or {}).get("points") or [], weather)
         return {
             "status": "success",
             "city_id": city_id,
             "data": {
                 "weather": weather,
                 "forecast": forecast,
+                "backtest": backtest,
+                "corridor_forecasts": corridor_forecasts,
             },
         }
     except Exception:

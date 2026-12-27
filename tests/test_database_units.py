@@ -108,6 +108,39 @@ class DatabaseUnitTests(unittest.TestCase):
             self.assertEqual(calls["count"], 2)
             self.assertEqual(third, sample_rows)
 
+    def test_weather_correlation_and_backtest_gracefully_handle_missing_tables(self):
+        analytics_mod = sys.modules[web_database.get_weather_traffic_correlation.__module__]
+        forecast_mod = sys.modules[web_database.get_forecast_backtest_summary.__module__]
+
+        fake_cur = MagicMock()
+        fake_cur.fetchone.return_value = {"exists": False}
+        fake_conn = MagicMock()
+        fake_conn.cursor.return_value.__enter__.return_value = fake_cur
+
+        with patch.object(analytics_mod, "_run_query", side_effect=lambda fn: fn(fake_conn)):
+            corr = web_database.get_weather_traffic_correlation("HAN", hours=168)
+        self.assertEqual(corr["total_observed_hours"], 0)
+        self.assertEqual(len(corr["buckets"]), 3)
+        self.assertIsNone(corr["rain_delay_lift_pct"])
+
+        with patch.object(forecast_mod, "_run_query", side_effect=lambda fn: fn(fake_conn)):
+            bt = web_database.get_forecast_backtest_summary("HAN")
+            corridors = web_database.get_corridor_forecast("HAN")
+        self.assertEqual(bt["sample_count"], 0)
+        self.assertEqual(corridors, [])
+
+    def test_cloud_pipeline_runs_dbt_tests_after_dbt_run(self):
+        from scripts import run_cloud_pipeline as cloud_mod
+
+        with patch.object(cloud_mod, "_run_step") as mock_step, \
+                patch.object(cloud_mod, "_record_maintenance_completed") as mock_rec:
+            cloud_mod.run_cloud_pipeline(mode="incidents", skip_dbt=False, skip_dbt_tests=False, dry_run=True)
+
+        cmds = [c.args[0] for c in mock_step.call_args_list]
+        self.assertTrue(any("run" in cmd and "dbt" in " ".join(cmd) for cmd in cmds))
+        self.assertTrue(any("test" in cmd and "dbt" in " ".join(cmd) for cmd in cmds))
+        mock_rec.assert_not_called()
+
 
 class ServerRateLimitTests(unittest.TestCase):
     def setUp(self):

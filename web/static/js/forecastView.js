@@ -1,5 +1,6 @@
 import {
   WEATHER_METRIC_SVGS,
+  cleanRoadName,
   escapeHtml,
   formatNumber,
   getWeatherSvg
@@ -7,6 +8,7 @@ import {
 
 let mlForecastChart = null;
 let mlImpactChart = null;
+let mlBacktestChart = null;
 
 function getRiskColor(risk) {
   const lower = String(risk || '').toLowerCase();
@@ -320,10 +322,134 @@ export function renderMlImpactChart(factors) {
   });
 }
 
-export function renderForecastView(weather, forecast, cityId) {
+export function renderCorridorForecastList(corridors, cityId) {
+  const listEl = document.getElementById('corridorForecastList');
+  const emptyEl = document.getElementById('corridorForecastEmpty');
+  if (!listEl || !emptyEl) return;
+
+  const rows = Array.isArray(corridors) ? corridors : [];
+  listEl.hidden = rows.length === 0;
+  emptyEl.hidden = rows.length > 0;
+  if (rows.length === 0) {
+    listEl.replaceChildren();
+    return;
+  }
+
+  listEl.innerHTML = rows.map((row, index) => {
+    const road = cleanRoadName(row.road_name) || 'Tuyến đường chưa rõ';
+    const cityPrefix = cityId === 'ALL' && row.city_name ? `${row.city_name} · ` : '';
+    const peakHour = row.peak_hour_label || '--:--';
+    const recurrence = Number(row.recurrence_count) || 1;
+    const predDelay = formatNumber(row.predicted_delay_minutes || 0, 1);
+    return `
+      <li class="corridor-item">
+        <div class="corridor-left">
+          <span class="corridor-rank" aria-hidden="true">${index + 1}</span>
+          <div class="corridor-copy">
+            <span class="corridor-road" title="${escapeHtml(road)}">${escapeHtml(road)}</span>
+            <span class="corridor-meta">${escapeHtml(cityPrefix)}Dự kiến đỉnh lúc ${escapeHtml(peakHour)} · Lặp lại ${recurrence} lần/7 ngày</span>
+          </div>
+        </div>
+        <span class="corridor-delay">+${escapeHtml(predDelay)} phút</span>
+      </li>
+    `;
+  }).join('');
+}
+
+export function renderMlBacktestChart(backtest) {
+  const canvas = document.getElementById('mlBacktestChart');
+  const emptyEl = document.getElementById('mlBacktestEmpty');
+  const summaryEl = document.getElementById('mlBacktestSummary');
+  if (!canvas || !emptyEl) return;
+
+  const points = Array.isArray(backtest?.points) ? backtest.points : [];
+  const hasData = points.length > 0;
+  canvas.hidden = !hasData;
+  emptyEl.hidden = hasData;
+
+  if (summaryEl) {
+    summaryEl.className = 'corr-lift-pill';
+    if (hasData && backtest?.accuracy_pct !== null && backtest?.accuracy_pct !== undefined) {
+      summaryEl.textContent = `Độ khớp ~${formatNumber(backtest.accuracy_pct, 1)}% · ${formatNumber(backtest.sample_count || points.length, 0)} khung giờ`;
+      summaryEl.classList.add(Number(backtest.accuracy_pct) >= 75 ? 'is-good' : 'is-warn');
+      summaryEl.hidden = false;
+    } else {
+      summaryEl.hidden = true;
+    }
+  }
+
+  if (!hasData) {
+    if (mlBacktestChart) {
+      mlBacktestChart.destroy();
+      mlBacktestChart = null;
+    }
+    return;
+  }
+
+  const labels = points.map((p) => p.hour_label || p.forecast_for_vn || '');
+  const actuals = points.map((p) => Number(p.actual_incidents) || 0);
+  const preds = points.map((p) => Number(p.predicted_incidents) || 0);
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (mlBacktestChart) {
+    mlBacktestChart.data.labels = labels;
+    mlBacktestChart.data.datasets[0].data = actuals;
+    mlBacktestChart.data.datasets[1].data = preds;
+    mlBacktestChart.options.animation = prefersReducedMotion ? false : { duration: 400 };
+    mlBacktestChart.update(prefersReducedMotion ? 'none' : undefined);
+    return;
+  }
+
+  mlBacktestChart = new Chart(canvas.getContext('2d'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: 'Thực tế (điểm)',
+          data: actuals,
+          borderColor: '#1e40af',
+          backgroundColor: 'rgba(30, 64, 175, 0.12)',
+          fill: false,
+          borderWidth: 2.5,
+          tension: 0.3,
+          pointRadius: 3
+        },
+        {
+          label: 'Đã dự báo (điểm)',
+          data: preds,
+          borderColor: '#7c3aed',
+          backgroundColor: 'rgba(124, 58, 237, 0.1)',
+          borderDash: [5, 4],
+          fill: false,
+          borderWidth: 2,
+          tension: 0.3,
+          pointRadius: 2.5
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: prefersReducedMotion ? false : { duration: 400 },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11.5 } } }
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, font: { size: 10.5 } } },
+        y: { beginAtZero: true, title: { display: true, text: 'Số điểm ùn tắc' } }
+      }
+    }
+  });
+}
+
+export function renderForecastView(weather, forecast, cityId, { backtest = null, corridorForecasts = [] } = {}) {
   const points = Array.isArray(forecast?.points) ? forecast.points : [];
   renderForecastWeatherBar(weather, cityId);
   renderForecastCards(points);
   renderMlForecastChart(forecast?.current || null, points);
   renderMlImpactChart(forecast?.factors || []);
+  renderCorridorForecastList(corridorForecasts, cityId);
+  renderMlBacktestChart(backtest);
 }

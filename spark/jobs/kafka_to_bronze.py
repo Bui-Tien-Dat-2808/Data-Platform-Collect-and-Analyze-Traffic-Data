@@ -58,22 +58,6 @@ def object_name_for_batch(envelope):
         path = f"tomtom/incidents/city={city_id}"
         filename = f"incidents_{city_id}_{batch_time.strftime('%Y%m%d_%H%M%S')}.json"
 
-    elif data_type == "traffic_flow":
-        payload = envelope.get("payload")
-        if not isinstance(payload, list):
-            raise ValueError("Flow Kafka message payload must be a list.")
-        if payload:
-            first_record = payload[0]
-            metadata = first_record.get("metadata") if isinstance(first_record, dict) else None
-            timestamp = metadata.get("ingestion_timestamp_utc") if isinstance(metadata, dict) else None
-            batch_time = timestamp_from_value(timestamp)
-        elif isinstance(batch_id, str) and re.fullmatch(r"\d{8}_\d{6}", batch_id):
-            batch_time = datetime.strptime(batch_id, "%Y%m%d_%H%M%S").replace(tzinfo=timezone.utc)
-        else:
-            raise ValueError("Empty Flow batch must have a valid UTC batch_id.")
-        path = "tomtom/flow"
-        filename = f"traffic_raw_{batch_time.strftime('%Y%m%d_%H%M%S')}.json"
-
     else:
         raise ValueError(f"Unsupported Kafka data_type: {data_type!r}")
 
