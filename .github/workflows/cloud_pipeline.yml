@@ -17,7 +17,6 @@ on:
           - auto
           - full
           - incidents
-          - flow
           - weather
           - ml
           - prune

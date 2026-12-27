@@ -7,7 +7,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +24,6 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from airflow.dags.schedule_utils import (
     should_collect_incidents,
-    should_collect_traffic_flow,
     should_run_daily_retention,
 )
 from config.db_config import connect_postgres
@@ -38,11 +36,6 @@ INCIDENT_DBT_MODELS = [
     "fact_traffic_incidents",
     "agg_hourly_incident_summary",
     "fact_incident_lifecycle",
-]
-FLOW_DBT_MODELS = [
-    "dim_corridor",
-    "fact_traffic_flow_15min",
-    "fact_hourly_traffic_summary",
 ]
 WEATHER_DBT_MODELS = [
     "fact_weather_hourly",
@@ -131,12 +124,10 @@ def _get_db_watermarks() -> dict | None:
         conn = connect_postgres()
         watermarks: dict = {
             "last_incident_utc": None,
-            "last_flow_vn": None,
             "last_weather_utc": None,
             "last_forecast_utc": None,
             "last_prune_date_vn": None,
             "last_ml_retrain_date_vn": None,
-            "has_flow_table": False,
         }
         tier1_ids = _get_tier1_city_ids()
         with conn.cursor() as cur:
@@ -147,19 +138,6 @@ def _get_db_watermarks() -> dict | None:
                     (tier1_ids,),
                 )
                 watermarks["last_incident_utc"] = _normalize_utc(cur.fetchone()[0])
-
-            cur.execute("SELECT to_regclass('public.stg_traffic_flow');")
-            has_flow = bool(cur.fetchone()[0])
-            watermarks["has_flow_table"] = has_flow
-            if has_flow:
-                cur.execute("SELECT MAX(timestamp_vn) FROM stg_traffic_flow;")
-                last_flow = cur.fetchone()[0]
-                if isinstance(last_flow, datetime):
-                    if last_flow.tzinfo is None:
-                        last_flow = last_flow.replace(tzinfo=VN_TZ)
-                    else:
-                        last_flow = last_flow.astimezone(VN_TZ)
-                    watermarks["last_flow_vn"] = last_flow
 
             cur.execute("SELECT to_regclass('public.stg_weather_observations');")
             if cur.fetchone()[0]:
@@ -246,7 +224,6 @@ def resolve_execution_plan(
     if mode == "full":
         return {
             "incidents": True,
-            "flow": True,
             "weather": True,
             "ml_forecast": True,
             "ml_retrain": False,
@@ -255,16 +232,6 @@ def resolve_execution_plan(
     if mode == "incidents":
         return {
             "incidents": True,
-            "flow": False,
-            "weather": False,
-            "ml_forecast": False,
-            "ml_retrain": False,
-            "prune": False,
-        }
-    if mode == "flow":
-        return {
-            "incidents": False,
-            "flow": True,
             "weather": False,
             "ml_forecast": False,
             "ml_retrain": False,
@@ -273,7 +240,6 @@ def resolve_execution_plan(
     if mode == "weather":
         return {
             "incidents": False,
-            "flow": False,
             "weather": True,
             "ml_forecast": True,
             "ml_retrain": False,
@@ -282,7 +248,6 @@ def resolve_execution_plan(
     if mode == "ml":
         return {
             "incidents": False,
-            "flow": False,
             "weather": False,
             "ml_forecast": True,
             "ml_retrain": True,
@@ -291,7 +256,6 @@ def resolve_execution_plan(
     if mode == "prune":
         return {
             "incidents": False,
-            "flow": False,
             "weather": False,
             "ml_forecast": False,
             "ml_retrain": False,
@@ -312,7 +276,6 @@ def resolve_execution_plan(
         return {
             "logical_date_utc": logical_date.isoformat(),
             "incidents": should_collect_incidents(logical_date=logical_date, dag_run=scheduled_run),
-            "flow": should_collect_traffic_flow(logical_date=logical_date, dag_run=scheduled_run),
             "weather": False,
             "ml_forecast": False,
             "ml_retrain": False,
@@ -323,14 +286,6 @@ def resolve_execution_plan(
     is_night = 0 <= vn_now.hour < 5
 
     last_incident_utc = _normalize_utc(watermarks.get("last_incident_utc"))
-
-    last_flow_vn = watermarks.get("last_flow_vn")
-    if isinstance(last_flow_vn, datetime):
-        if last_flow_vn.tzinfo is None:
-            last_flow_vn = last_flow_vn.replace(tzinfo=VN_TZ)
-        else:
-            last_flow_vn = last_flow_vn.astimezone(VN_TZ)
-
     last_weather_utc = _normalize_utc(watermarks.get("last_weather_utc"))
     last_forecast_utc = _normalize_utc(watermarks.get("last_forecast_utc"))
     last_prune_date_vn = watermarks.get("last_prune_date_vn")
@@ -342,9 +297,6 @@ def resolve_execution_plan(
         run_incidents = (last_incident_utc is None) or (
             (current_utc - last_incident_utc) >= timedelta(minutes=25)
         )
-
-    flow_interval = timedelta(minutes=25) if is_night else timedelta(minutes=13)
-    run_flow = (last_flow_vn is None) or ((vn_now - last_flow_vn) >= flow_interval)
 
     has_openweather_key = bool((os.getenv("OPENWEATHER_API_KEY") or "").strip())
     weather_interval = timedelta(minutes=55) if is_night else timedelta(minutes=28)
@@ -363,7 +315,6 @@ def resolve_execution_plan(
     return {
         "logical_date_utc": current_utc.isoformat(),
         "incidents": run_incidents,
-        "flow": run_flow,
         "weather": run_weather,
         "ml_forecast": run_ml_forecast,
         "ml_retrain": run_ml_retrain,
@@ -389,13 +340,11 @@ def _resolve_dbt_executable() -> str:
 
 def _build_dbt_run_command(mode: str, plan: dict) -> list[str]:
     base_cmd = [_resolve_dbt_executable(), "run", "--profiles-dir", "dbt", "--project-dir", "dbt"]
-    if mode == "full" or (plan.get("incidents") and plan.get("flow") and plan.get("weather")):
+    if mode == "full" or (plan.get("incidents") and plan.get("weather")):
         return base_cmd
     selected: list[str] = []
     if plan.get("incidents"):
         selected.extend(INCIDENT_DBT_MODELS)
-    if plan.get("flow"):
-        selected.extend(FLOW_DBT_MODELS)
     if plan.get("weather"):
         selected.extend(WEATHER_DBT_MODELS)
     if selected:
@@ -417,7 +366,6 @@ def run_cloud_pipeline(
     logger.info("Execution plan for mode=%s: %s", mode, plan)
 
     py = sys.executable
-    flow_silver_dir = str(Path(tempfile.gettempdir()) / "traffic_flow_silver" / "cloud_batch")
 
     # 1. Sync monitored cities catalog
     _run_step([py, str(PROJECT_ROOT / "config" / "sync_cities.py")], dry_run=dry_run, env=env)
@@ -445,37 +393,7 @@ def run_cloud_pipeline(
             env=env,
         )
 
-    # 3. Traffic Flow pipeline (Bronze Direct-S3 -> Silver Parquet -> Postgres)
-    if plan["flow"]:
-        _run_step(
-            [py, str(PROJECT_ROOT / "collector" / "tomtom_collector.py"), "--direct-s3"],
-            dry_run=dry_run,
-            env=env,
-        )
-        _run_step(
-            [
-                py,
-                str(PROJECT_ROOT / "spark" / "jobs" / "bronze_to_silver.py"),
-                "--latest-s3-batch",
-                "--output-dir",
-                flow_silver_dir,
-            ],
-            dry_run=dry_run,
-            env=env,
-        )
-        _run_step(
-            [
-                py,
-                str(PROJECT_ROOT / "spark" / "jobs" / "load_to_postgres.py"),
-                "--parquet-path",
-                flow_silver_dir,
-                "--cleanup-after-load",
-            ],
-            dry_run=dry_run,
-            env=env,
-        )
-
-    # 4. Weather ingestion (OpenWeatherMap 2.5 -> S3 Bronze + Postgres)
+    # 3. Weather ingestion (OpenWeatherMap 2.5 -> S3 Bronze + Postgres)
     if plan.get("weather"):
         _run_step(
             [py, str(PROJECT_ROOT / "collector" / "weather_collector.py"), "--direct-s3"],
@@ -483,8 +401,8 @@ def run_cloud_pipeline(
             env=env,
         )
 
-    # 5. Gold layer dbt transformation
-    if (plan["incidents"] or plan["flow"] or plan.get("weather")) and not skip_dbt:
+    # 4. Gold layer dbt transformation
+    if (plan["incidents"] or plan.get("weather")) and not skip_dbt:
         _run_step(
             _build_dbt_run_command(mode, plan),
             dry_run=dry_run,
@@ -525,7 +443,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run serverless traffic data pipeline")
     parser.add_argument(
         "--mode",
-        choices=["auto", "incidents", "flow", "weather", "ml", "full", "prune"],
+        choices=["auto", "incidents", "weather", "ml", "full", "prune"],
         default="auto",
         help="Pipeline execution mode (default: auto)",
     )

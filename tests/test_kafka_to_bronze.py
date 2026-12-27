@@ -101,12 +101,6 @@ class KafkaToBronzeTests(unittest.TestCase):
             }
             for city_id in ("HAN", "SGN", "DAD")
         ]
-        envelopes.append({
-            "schema_version": 1,
-            "data_type": "traffic_flow",
-            "batch_id": "20261129_140000",
-            "payload": [],
-        })
         consumer = FakeConsumer([
             FakeMessage(envelope, offset)
             for offset, envelope in enumerate(envelopes)
@@ -125,17 +119,25 @@ class KafkaToBronzeTests(unittest.TestCase):
                 with patch.object(kafka_to_bronze, "Consumer", return_value=consumer):
                     objects = kafka_to_bronze.drain_topic(idle_timeout_seconds=0)
 
-        self.assertEqual(len(objects), 4)
-        self.assertEqual(len(s3_client.objects), 4)
-        self.assertEqual(consumer.committed_offsets[0].offset, 4)
+        self.assertEqual(len(objects), 3)
+        self.assertEqual(len(s3_client.objects), 3)
+        self.assertEqual(consumer.committed_offsets[0].offset, 3)
         self.assertTrue(consumer.closed)
 
     def test_does_not_commit_when_bronze_upload_fails(self):
+        ingested_at = datetime.now(timezone.utc).isoformat()
         envelope = {
             "schema_version": 1,
-            "data_type": "traffic_flow",
+            "data_type": "traffic_incidents",
             "batch_id": "20261129_140000",
-            "payload": [],
+            "city_id": "HAN",
+            "payload": {
+                "metadata": {
+                    "city_id": "HAN",
+                    "ingestion_timestamp_utc": ingested_at,
+                },
+                "incidents": [],
+            },
         }
         consumer = FakeConsumer([FakeMessage(envelope, 0)])
         s3_client = FakeS3Client(fail_on_upload=True)

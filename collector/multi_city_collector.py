@@ -141,6 +141,8 @@ def fetch_incidents(bbox_str, api_key, max_retries=3):
 def save_json_atomic(path, payload, max_retries=3):
     # Windows bind mounts reject O_TRUNC while another process holds the file open
     # (OSError Errno 22); writing a temp file then renaming avoids truncating it.
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     for attempt in range(max_retries):
         try:

@@ -265,26 +265,10 @@ class S3SilverRetentionTests(unittest.TestCase):
                 ]
             }
         ]
-        pages_flow = [
-            {
-                "Contents": [
-                    {
-                        "Key": "traffic_flow/corridor_id=CR1/old.parquet",
-                        "LastModified": datetime(2026, 10, 1, tzinfo=timezone.utc),
-                    },
-                    {
-                        "Key": "traffic_flow/corridor_id=CR1/recent.parquet",
-                        "LastModified": datetime.now(timezone.utc),
-                    },
-                ]
-            }
-        ]
         fake_s3 = MagicMock()
         fake_s3.get_paginator.return_value.paginate.side_effect = [
             pages_incidents,
-            pages_flow,
             pages_incidents,
-            pages_flow,
         ]
 
         with patch("config.storage.get_s3_config", return_value={"bucket_silver": "lakehouse-silver"}), \
@@ -294,9 +278,9 @@ class S3SilverRetentionTests(unittest.TestCase):
 
             deleted_counts = prune_old_snapshots.prune_s3_silver_partitions(retention_days=30, dry_run=False)
 
-        self.assertEqual(dry_counts, {"incidents/": 1, "traffic_flow/": 1})
-        self.assertEqual(deleted_counts, {"incidents/": 1, "traffic_flow/": 1})
-        self.assertEqual(fake_s3.delete_objects.call_count, 2)
+        self.assertEqual(dry_counts, {"incidents/": 1})
+        self.assertEqual(deleted_counts, {"incidents/": 1})
+        self.assertEqual(fake_s3.delete_objects.call_count, 1)
         deleted_keys = [
             obj["Key"]
             for call in fake_s3.delete_objects.call_args_list
@@ -306,7 +290,6 @@ class S3SilverRetentionTests(unittest.TestCase):
             deleted_keys,
             [
                 "incidents/dt=2026-10-01/incidents_2026-10-01.parquet",
-                "traffic_flow/corridor_id=CR1/old.parquet",
             ],
         )
 

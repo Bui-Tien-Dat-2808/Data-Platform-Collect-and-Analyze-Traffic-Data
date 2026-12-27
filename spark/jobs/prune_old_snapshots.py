@@ -116,60 +116,6 @@ def prune_old_snapshots(retention_days: int | None = None, dry_run: bool = False
             """,
         ),
         (
-            "stg_traffic_flow",
-            """
-            WITH latest_per_point AS (
-                SELECT point_id, MAX(timestamp_vn) AS max_ts
-                FROM stg_traffic_flow
-                GROUP BY point_id
-            )
-            DELETE FROM stg_traffic_flow t
-            USING latest_per_point l
-            WHERE t.point_id = l.point_id
-              AND t.timestamp_vn < l.max_ts
-              AND t.timestamp_vn < (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - (%s)::interval;
-            """,
-            """
-            WITH latest_per_point AS (
-                SELECT point_id, MAX(timestamp_vn) AS max_ts
-                FROM stg_traffic_flow
-                GROUP BY point_id
-            )
-            SELECT COUNT(*)
-            FROM stg_traffic_flow t
-            JOIN latest_per_point l ON t.point_id = l.point_id
-            WHERE t.timestamp_vn < l.max_ts
-              AND t.timestamp_vn < (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - (%s)::interval;
-            """,
-        ),
-        (
-            "fact_traffic_flow_15min",
-            """
-            WITH latest_per_point AS (
-                SELECT point_id, MAX(timestamp_vn) AS max_ts
-                FROM fact_traffic_flow_15min
-                GROUP BY point_id
-            )
-            DELETE FROM fact_traffic_flow_15min t
-            USING latest_per_point l
-            WHERE t.point_id = l.point_id
-              AND t.timestamp_vn < l.max_ts
-              AND t.timestamp_vn < (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - (%s)::interval;
-            """,
-            """
-            WITH latest_per_point AS (
-                SELECT point_id, MAX(timestamp_vn) AS max_ts
-                FROM fact_traffic_flow_15min
-                GROUP BY point_id
-            )
-            SELECT COUNT(*)
-            FROM fact_traffic_flow_15min t
-            JOIN latest_per_point l ON t.point_id = l.point_id
-            WHERE t.timestamp_vn < l.max_ts
-              AND t.timestamp_vn < (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - (%s)::interval;
-            """,
-        ),
-        (
             "stg_weather_observations",
             """
             WITH latest_per_city AS (
@@ -282,7 +228,7 @@ def prune_s3_silver_partitions(
     paginator = client.get_paginator("list_objects_v2")
 
     counts: Dict[str, int] = {}
-    for prefix in ("incidents/", "traffic_flow/"):
+    for prefix in ("incidents/",):
         expired_keys: list[str] = []
         for page in paginator.paginate(Bucket=bucket_silver, Prefix=prefix):
             for obj in page.get("Contents", []):

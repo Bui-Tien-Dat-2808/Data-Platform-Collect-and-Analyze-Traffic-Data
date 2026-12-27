@@ -32,20 +32,6 @@ def should_collect_incidents(logical_date=None, dag_run=None, **_kwargs) -> bool
     return True
 
 
-def should_collect_traffic_flow(logical_date=None, dag_run=None, **_kwargs) -> bool:
-    """
-    Collect Hanoi corridor traffic flow every 15 minutes during 05:00-23:59 VN,
-    and every 30 minutes overnight (00:00-04:59 VN). Manual runs always run.
-    Daily total: (76 day + 10 night) * 12 points = 1,032 req/day.
-    """
-    if getattr(dag_run, "run_type", None) == "manual" or logical_date is None:
-        return True
-    vn_dt = _to_vn_time(logical_date)
-    if _is_night_window(vn_dt):
-        return vn_dt.minute % 30 == 0
-    return vn_dt.minute % 15 == 0
-
-
 def should_run_daily_retention(logical_date=None, dag_run=None, **_kwargs) -> bool:
     """
     Run rolling snapshot retention once daily at 03:00 AM Vietnam time.

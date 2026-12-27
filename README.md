@@ -20,7 +20,7 @@ The platform runs in **Dual-Mode** from a single codebase:
 
 ```mermaid
 flowchart LR
-    API["TomTom Traffic API<br/>(Incidents 3 Tier-1 + Flow 12 pts)"]
+    API["TomTom Traffic API<br/>(Incidents v5 — 3 Tier-1 + 60 Tier-2 On-Demand)"]
     OWM["OpenWeatherMap 2.5 API<br/>(63 Provinces + 3h Forecast)"]
 
     subgraph LOCAL["Mode 1: Local Docker (Enterprise Lakehouse)"]
@@ -49,7 +49,7 @@ flowchart LR
 
 | Layer | Local Docker Mode | Cloud 24/7 Serverless Mode |
 | :--- | :--- | :--- |
-| **Ingestion** | `multi_city_collector.py` & `tomtom_collector.py` -> Kafka; `weather_collector.py` | Direct-S3 mode (`--direct-s3`) without Kafka + `weather_collector.py` (63 provinces) |
+| **Ingestion** | `multi_city_collector.py` -> Kafka; `weather_collector.py` | Direct-S3 mode (`--direct-s3`) without Kafka + `weather_collector.py` (63 provinces) |
 | **Orchestration** | Apache Airflow 2.8 (`dag_traffic_pipeline.py`) | GitHub Actions Cron + DB-watermark `run_cloud_pipeline.py` |
 | **Object Storage (Bronze/Silver)** | **RustFS** (`rustfs/rustfs`, `boto3` S3 API) | **Cloudflare R2** (10 GB Free, $0 egress, ML `.joblib` artifacts) |
 | **Processing** | Pandas & PyArrow Snappy Parquet | Pandas & PyArrow Snappy Parquet |
@@ -66,7 +66,7 @@ flowchart LR
 - **3-Tab GIS Dashboard with Independent Selectors:** Live Map (`Bản đồ trực tiếp`), 24h Analytics (`Xu hướng 24h & So sánh` with inline lifecycle KPI chips & 2×2 charts), and ML Forecast (`Dự báo ùn tắc ML`), each with its own province selector defaulting to Nationwide (`ALL`).
 - **Weather & ML Forecasting:** Ingests 63-province OpenWeatherMap 2.5 data + 3-hour forecasts to power `HistGradientBoostingRegressor` (`+1h..+3h` predictions with diurnal/historical live fallback).
 - **SCD Type 2 Lifecycle & Retention:** Consolidates 5-minute raw snapshots into permanent `fact_incident_lifecycle` MTTC marts with 7-day detail retention (>80% DB storage savings) and optional S3 Silver pruning.
-- **Resilient & Hardened:** Adaptive Day/Night TomTom quota (`1,746` / `2,500 req/day`), Neon pool auto-recovery, CSP & per-IP rate limiting, and GitHub Actions CI gate (`pytest`, `node --check`, `dbt parse`).
+- **Resilient & Hardened:** Adaptive Day/Night TomTom quota (`714` / `2,500 req/day` scheduled + up to `300/day` Tier-2 on-demand), Neon pool auto-recovery, CSP & per-IP rate limiting, and GitHub Actions CI gate (`pytest`, `node --check`, `dbt parse`).
 
 ---
 
