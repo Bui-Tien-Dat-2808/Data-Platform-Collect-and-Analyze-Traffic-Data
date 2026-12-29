@@ -714,7 +714,54 @@ def evaluate_recent_forecasts(conn) -> int:
         if not has_agg and not has_fact:
             return 0
 
-        if has_agg:
+        if has_agg and has_fact:
+            actuals_cte = """
+                agg_actuals AS (
+                    SELECT
+                        city_id,
+                        (date_key::timestamp + make_interval(hours => hour_key)) AS slot_vn,
+                        COALESCE(SUM(total_incidents), 0)::DOUBLE PRECISION AS actual_incidents,
+                        CASE
+                            WHEN COALESCE(SUM(total_incidents), 0) > 0
+                            THEN (SUM(COALESCE(avg_delay_minutes, 0) * total_incidents) / SUM(total_incidents))::DOUBLE PRECISION
+                            ELSE 0.0
+                        END AS actual_delay
+                    FROM agg_hourly_incident_summary
+                    WHERE (date_key::timestamp + make_interval(hours => hour_key))
+                          >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '7 days'
+                    GROUP BY city_id, date_key, hour_key
+                ),
+                fact_deduped AS (
+                    SELECT
+                        city_id,
+                        DATE_TRUNC('hour', fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh') AS slot_vn,
+                        incident_id,
+                        MAX(delay_minutes) AS delay_minutes
+                    FROM fact_traffic_incidents
+                    WHERE fetched_at_utc >= NOW() - INTERVAL '7 days'
+                    GROUP BY 1, 2, 3
+                ),
+                fact_actuals AS (
+                    SELECT
+                        city_id,
+                        slot_vn,
+                        COUNT(*)::DOUBLE PRECISION AS actual_incidents,
+                        COALESCE(AVG(delay_minutes), 0.0)::DOUBLE PRECISION AS actual_delay
+                    FROM fact_deduped
+                    GROUP BY 1, 2
+                ),
+                actuals AS (
+                    SELECT city_id, slot_vn, actual_incidents, actual_delay FROM agg_actuals
+                    UNION ALL
+                    SELECT f.city_id, f.slot_vn, f.actual_incidents, f.actual_delay
+                    FROM fact_actuals f
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM agg_actuals a
+                        WHERE a.city_id = f.city_id AND a.slot_vn = f.slot_vn
+                    )
+                )
+            """
+        elif has_agg:
             actuals_cte = """
                 actuals AS (
                     SELECT

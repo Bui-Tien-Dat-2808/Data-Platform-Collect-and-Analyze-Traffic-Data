@@ -129,6 +129,44 @@ class DatabaseUnitTests(unittest.TestCase):
         self.assertEqual(bt["sample_count"], 0)
         self.assertEqual(corridors, [])
 
+    def test_backtest_summary_defaults_to_7d_and_falls_back_when_table_missing(self):
+        forecast_mod = sys.modules[web_database.get_forecast_backtest_summary.__module__]
+        fake_cur = MagicMock()
+        fake_cur.fetchone.return_value = {
+            "has_backtest": False,
+            "has_pred": True,
+            "has_agg": True,
+            "has_fact": True,
+        }
+        fake_cur.fetchall.return_value = [
+            {
+                "forecast_for_vn": "2026-12-27 06:00",
+                "hour_label": "27/12 06:00",
+                "predicted_incidents": 80.0,
+                "actual_incidents": 70.0,
+                "abs_error_incidents": 10.0,
+            },
+            {
+                "forecast_for_vn": "2026-12-27 09:00",
+                "hour_label": "27/12 09:00",
+                "predicted_incidents": 160.0,
+                "actual_incidents": 150.0,
+                "abs_error_incidents": 10.0,
+            },
+        ]
+        fake_conn = MagicMock()
+        fake_conn.cursor.return_value.__enter__.return_value = fake_cur
+
+        with patch.object(forecast_mod, "_run_query", side_effect=lambda fn: fn(fake_conn)):
+            bt = web_database.get_forecast_backtest_summary("HAN")
+
+        self.assertEqual(bt["sample_count"], 2)
+        self.assertEqual(bt["avg_error_incidents"], 10.0)
+        self.assertGreater(bt["accuracy_pct"], 80.0)
+        # Verify default 168-hour window was passed to fallback query
+        last_params = fake_cur.execute.call_args_list[-1].args[1]
+        self.assertIn(168, last_params)
+
     def test_cloud_pipeline_runs_dbt_tests_after_dbt_run(self):
         from scripts import run_cloud_pipeline as cloud_mod
 

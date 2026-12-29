@@ -576,10 +576,12 @@ def get_city_ml_forecast(city_id: str) -> Dict[str, Any]:
     return dispatch_query(_run_query, _query)
 
 
-def get_forecast_backtest_summary(city_id: str, hours: int = 72) -> Dict[str, Any]:
+def get_forecast_backtest_summary(city_id: str, hours: int = 168) -> Dict[str, Any]:
     """
     Retrieve recent forecast-vs-actual evaluation points from pred_forecast_backtest
-    so the UI can visualize real-world accuracy over time.
+    so the UI can visualize real-world accuracy over time. Falls back to a live
+    join between pred_traffic_forecast and agg_hourly_incident_summary /
+    fact_traffic_incidents when pred_forecast_backtest has not been materialized yet.
     """
     normalized_id = str(city_id).strip().upper()
     window_hours = max(12, min(168, int(hours)))
@@ -645,16 +647,182 @@ def get_forecast_backtest_summary(city_id: str, hours: int = 72) -> Dict[str, An
         ORDER BY forecast_for_vn ASC;
     """
 
+    def _build_live_fallback_query(has_agg: bool, has_fact: bool, is_all: bool) -> str:
+        if has_agg and has_fact:
+            actuals_cte = """
+                agg_actuals AS (
+                    SELECT
+                        city_id,
+                        (date_key::timestamp + make_interval(hours => hour_key)) AS slot_vn,
+                        COALESCE(SUM(total_incidents), 0)::DOUBLE PRECISION AS actual_incidents
+                    FROM agg_hourly_incident_summary
+                    WHERE (date_key::timestamp + make_interval(hours => hour_key))
+                          >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+                    GROUP BY city_id, date_key, hour_key
+                ),
+                fact_deduped AS (
+                    SELECT
+                        city_id,
+                        DATE_TRUNC('hour', fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh') AS slot_vn,
+                        incident_id
+                    FROM fact_traffic_incidents
+                    WHERE fetched_at_utc >= NOW() - make_interval(hours => %s)
+                    GROUP BY 1, 2, 3
+                ),
+                fact_actuals AS (
+                    SELECT
+                        city_id,
+                        slot_vn,
+                        COUNT(*)::DOUBLE PRECISION AS actual_incidents
+                    FROM fact_deduped
+                    GROUP BY 1, 2
+                ),
+                actuals AS (
+                    SELECT city_id, slot_vn, actual_incidents FROM agg_actuals
+                    UNION ALL
+                    SELECT f.city_id, f.slot_vn, f.actual_incidents
+                    FROM fact_actuals f
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM agg_actuals a
+                        WHERE a.city_id = f.city_id AND a.slot_vn = f.slot_vn
+                    )
+                )
+            """
+        elif has_agg:
+            actuals_cte = """
+                actuals AS (
+                    SELECT
+                        city_id,
+                        (date_key::timestamp + make_interval(hours => hour_key)) AS slot_vn,
+                        COALESCE(SUM(total_incidents), 0)::DOUBLE PRECISION AS actual_incidents
+                    FROM agg_hourly_incident_summary
+                    WHERE (date_key::timestamp + make_interval(hours => hour_key))
+                          >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+                    GROUP BY city_id, date_key, hour_key
+                )
+            """
+        else:
+            actuals_cte = """
+                fact_deduped AS (
+                    SELECT
+                        city_id,
+                        DATE_TRUNC('hour', fetched_at_vn AT TIME ZONE 'Asia/Ho_Chi_Minh') AS slot_vn,
+                        incident_id
+                    FROM fact_traffic_incidents
+                    WHERE fetched_at_utc >= NOW() - make_interval(hours => %s)
+                    GROUP BY 1, 2, 3
+                ),
+                actuals AS (
+                    SELECT
+                        city_id,
+                        slot_vn,
+                        COUNT(*)::DOUBLE PRECISION AS actual_incidents
+                    FROM fact_deduped
+                    GROUP BY 1, 2
+                )
+            """
+
+        if is_all:
+            return f"""
+                WITH {actuals_cte},
+                per_city_slot AS (
+                    SELECT DISTINCT ON (p.city_id, p.forecast_for_vn)
+                        p.city_id,
+                        p.forecast_for_vn,
+                        p.predicted_incidents,
+                        a.actual_incidents
+                    FROM pred_traffic_forecast p
+                    JOIN actuals a
+                      ON a.city_id = p.city_id
+                     AND a.slot_vn = DATE_TRUNC('hour', p.forecast_for_vn)
+                    WHERE p.forecast_for_vn <= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '1 hour'
+                      AND p.forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+                    ORDER BY p.city_id ASC, p.forecast_for_vn DESC, p.horizon_hours ASC
+                ),
+                grouped AS (
+                    SELECT
+                        forecast_for_vn,
+                        SUM(predicted_incidents) AS predicted_incidents,
+                        SUM(actual_incidents) AS actual_incidents,
+                        ABS(SUM(predicted_incidents) - SUM(actual_incidents)) AS abs_error_incidents
+                    FROM per_city_slot
+                    GROUP BY forecast_for_vn
+                    ORDER BY forecast_for_vn DESC
+                    LIMIT 16
+                )
+                SELECT
+                    TO_CHAR(forecast_for_vn, 'YYYY-MM-DD HH24:MI') AS forecast_for_vn,
+                    TO_CHAR(forecast_for_vn, 'DD/MM HH24:00') AS hour_label,
+                    ROUND(predicted_incidents::NUMERIC, 1)::FLOAT AS predicted_incidents,
+                    ROUND(actual_incidents::NUMERIC, 1)::FLOAT AS actual_incidents,
+                    ROUND(abs_error_incidents::NUMERIC, 1)::FLOAT AS abs_error_incidents
+                FROM grouped
+                ORDER BY forecast_for_vn ASC;
+            """
+
+        return f"""
+            WITH {actuals_cte},
+            latest_eval AS (
+                SELECT DISTINCT ON (p.forecast_for_vn)
+                    p.forecast_for_vn,
+                    p.predicted_incidents,
+                    a.actual_incidents,
+                    ABS(p.predicted_incidents - a.actual_incidents) AS abs_error_incidents
+                FROM pred_traffic_forecast p
+                JOIN actuals a
+                  ON a.city_id = p.city_id
+                 AND a.slot_vn = DATE_TRUNC('hour', p.forecast_for_vn)
+                WHERE p.city_id = %s
+                  AND p.forecast_for_vn <= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - INTERVAL '1 hour'
+                  AND p.forecast_for_vn >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - make_interval(hours => %s)
+                ORDER BY p.forecast_for_vn DESC, p.horizon_hours ASC
+                LIMIT 16
+            )
+            SELECT
+                TO_CHAR(forecast_for_vn, 'YYYY-MM-DD HH24:MI') AS forecast_for_vn,
+                TO_CHAR(forecast_for_vn, 'DD/MM HH24:00') AS hour_label,
+                ROUND(predicted_incidents::NUMERIC, 1)::FLOAT AS predicted_incidents,
+                ROUND(actual_incidents::NUMERIC, 1)::FLOAT AS actual_incidents,
+                ROUND(abs_error_incidents::NUMERIC, 1)::FLOAT AS abs_error_incidents
+            FROM latest_eval
+            ORDER BY forecast_for_vn ASC;
+        """
+
     def _query(conn):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT to_regclass('public.pred_forecast_backtest') IS NOT NULL AS exists;")
-            if not bool((cur.fetchone() or {}).get("exists")):
-                return dict(empty_result)
-            if normalized_id == "ALL":
-                cur.execute(all_query, (window_hours,))
-            else:
-                cur.execute(single_query, (normalized_id, window_hours))
-            rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(
+                """
+                SELECT
+                    to_regclass('public.pred_forecast_backtest') IS NOT NULL AS has_backtest,
+                    to_regclass('public.pred_traffic_forecast') IS NOT NULL AS has_pred,
+                    to_regclass('public.agg_hourly_incident_summary') IS NOT NULL AS has_agg,
+                    to_regclass('public.fact_traffic_incidents') IS NOT NULL AS has_fact;
+                """
+            )
+            tbls = cur.fetchone() or {}
+            has_backtest = bool(tbls.get("has_backtest"))
+            has_pred = bool(tbls.get("has_pred"))
+            has_agg = bool(tbls.get("has_agg"))
+            has_fact = bool(tbls.get("has_fact"))
+
+            rows: List[Dict[str, Any]] = []
+            if has_backtest:
+                if normalized_id == "ALL":
+                    cur.execute(all_query, (window_hours,))
+                else:
+                    cur.execute(single_query, (normalized_id, window_hours))
+                rows = [dict(r) for r in cur.fetchall()]
+
+            if not rows and has_pred and (has_agg or has_fact):
+                is_all = normalized_id == "ALL"
+                fb_query = _build_live_fallback_query(has_agg, has_fact, is_all)
+                actual_params = (window_hours, window_hours) if (has_agg and has_fact) else (window_hours,)
+                if is_all:
+                    cur.execute(fb_query, (*actual_params, window_hours))
+                else:
+                    cur.execute(fb_query, (*actual_params, normalized_id, window_hours))
+                rows = [dict(r) for r in cur.fetchall()]
+
             if not rows:
                 return dict(empty_result)
 
