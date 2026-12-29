@@ -45,6 +45,12 @@ class CitiesCatalogTests(unittest.TestCase):
 class OnDemandCacheTests(unittest.TestCase):
     def setUp(self):
         on_demand._last_checked_utc.clear()
+        on_demand._memory_daily_quota.clear()
+        on_demand._cities_cache = None
+
+    def tearDown(self):
+        on_demand._last_checked_utc.clear()
+        on_demand._memory_daily_quota.clear()
         on_demand._cities_cache = None
 
     def test_unknown_city_is_skipped(self):
@@ -93,6 +99,7 @@ class OnDemandCacheTests(unittest.TestCase):
 
     def test_tier2_fetches_once_and_hits_memory_cache_for_0_incidents(self):
         with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=None), \
+                patch.object(on_demand, "_consume_daily_quota", return_value=True), \
                 patch.object(on_demand, "_fetch_tomtom_incidents", return_value=[]) as mock_fetch, \
                 patch.object(on_demand, "_persist_snapshot", return_value=0) as mock_persist, \
                 patch.dict("os.environ", {"TOMTOM_API_KEY": "dummy-key", "ON_DEMAND_CACHE_TTL_MINUTES": "10"}):
@@ -118,6 +125,7 @@ class OnDemandCacheTests(unittest.TestCase):
 
     def test_tier2_gracefully_handles_fetch_errors(self):
         with patch.object(on_demand, "_get_latest_db_snapshot_utc", return_value=None), \
+                patch.object(on_demand, "_consume_daily_quota", return_value=True), \
                 patch.object(on_demand, "_fetch_tomtom_incidents", side_effect=RuntimeError("network down")), \
                 patch.dict("os.environ", {"TOMTOM_API_KEY": "dummy-key"}):
             res = on_demand.ensure_city_fresh("HPH")

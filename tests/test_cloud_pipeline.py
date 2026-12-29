@@ -280,24 +280,27 @@ class CloudOrchestratorTests(unittest.TestCase):
         inc_cmd = run_cloud_pipeline._build_dbt_run_command(
             "auto", {"incidents": True, "weather": False, "prune": False}
         )
+        self.assertIn(Path(inc_cmd[0]).name.lower(), {"dbt", "dbt.exe"})
         self.assertEqual(
-            inc_cmd,
-            ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.INCIDENT_DBT_MODELS],
+            inc_cmd[1:],
+            ["run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.INCIDENT_DBT_MODELS],
         )
         self.assertIn("fact_incident_lifecycle", inc_cmd)
 
         weather_cmd = run_cloud_pipeline._build_dbt_run_command(
             "weather", {"incidents": False, "weather": True, "prune": False}
         )
+        self.assertIn(Path(weather_cmd[0]).name.lower(), {"dbt", "dbt.exe"})
         self.assertEqual(
-            weather_cmd,
-            ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.WEATHER_DBT_MODELS],
+            weather_cmd[1:],
+            ["run", "--profiles-dir", "dbt", "--project-dir", "dbt", "--select", *run_cloud_pipeline.WEATHER_DBT_MODELS],
         )
 
         full_cmd = run_cloud_pipeline._build_dbt_run_command(
             "full", {"incidents": True, "weather": True, "prune": False}
         )
-        self.assertEqual(full_cmd, ["dbt", "run", "--profiles-dir", "dbt", "--project-dir", "dbt"])
+        self.assertIn(Path(full_cmd[0]).name.lower(), {"dbt", "dbt.exe"})
+        self.assertEqual(full_cmd[1:], ["run", "--profiles-dir", "dbt", "--project-dir", "dbt"])
 
     def test_get_db_watermarks_filters_incidents_by_tier1_cities(self):
         last_inc = datetime(2026, 12, 20, 4, 0, tzinfo=timezone.utc)
